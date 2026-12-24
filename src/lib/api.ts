@@ -1,0 +1,34 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { BlockResult, Connection, ProcessEvents, Settings, Snapshot } from "./types";
+
+/** True only inside the NetControl desktop shell. In a plain browser there is
+ *  no Rust backend, so NO data is shown - nothing is simulated. */
+export const isDesktop = (): boolean =>
+  typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+export const api = {
+  getSnapshot: () => invoke<Snapshot>("get_snapshot"),
+  refreshNow: () => invoke<void>("refresh_now"),
+  getSettings: () => invoke<Settings>("get_settings"),
+  setSettings: (settings: Settings) => invoke<Settings>("set_settings", { settings }),
+  getConnections: (appId?: string) => invoke<Connection[]>("get_connections", { appId: appId ?? null }),
+  blockApplication: (appId: string, includeChildren: boolean) =>
+    invoke<BlockResult>("block_application", { appId, includeChildren }),
+  unblockApplication: (appId: string) => invoke<void>("unblock_application", { appId }),
+  confirmRule: (appId: string) => invoke<void>("confirm_rule", { appId }),
+  installService: () => invoke<string>("install_service"),
+  recoverNow: () => invoke<string>("recover_now"),
+  exportLogs: () => invoke<string>("export_logs"),
+};
+
+export function onSnapshot(cb: (s: Snapshot) => void): Promise<UnlistenFn> {
+  return listen<Snapshot>("snapshot", (e) => cb(e.payload));
+}
+
+export function onProcessEvents(cb: (e: ProcessEvents) => void): Promise<UnlistenFn> {
+  return listen<ProcessEvents>("process-events", (e) => cb(e.payload));
+}
+
+export const errText = (e: unknown): string =>
+  typeof e === "string" ? e : e instanceof Error ? e.message : JSON.stringify(e);

@@ -1,0 +1,15 @@
+[package]
+name = "netcontrol-service"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "netcontrol-svc"
+path = "src/main.rs"
+
+[dependencies]
+netcontrol-core = { path = "../core" }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
