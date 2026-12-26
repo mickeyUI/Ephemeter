@@ -76,7 +76,8 @@ describe("Ephemeter UI", () => {
     await tick();
 
     // Dashboard numbers come from the snapshot
-    expect(text(host)).toContain("Running applications");
+    expect(text(host)).toContain("Data consumed today");
+    expect(text(host)).toContain("2 running apps");
     expect(text(host)).toContain("Rules enforced");
 
     // Applications page

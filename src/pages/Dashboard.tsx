@@ -1,5 +1,9 @@
+import { useCallback, useEffect, useState } from "react";
+import { api, errText } from "@/lib/api";
+import { fileName, fmtBytes } from "@/lib/format";
 import { useStore } from "@/lib/store";
-import { Badge, Btn, Card, PageHeader } from "@/components/ui";
+import type { BudgetOverview, PolicyState, TrafficSummary } from "@/lib/types";
+import { Badge, Btn, Card, Modal, PageHeader } from "@/components/ui";
 import { cn } from "@/utils/cn";
 
 /** Metric summary tile shown across the top of the Dashboard. */
@@ -7,7 +11,7 @@ function Stat({ label, value, hint, tone }: { label: string; value: number | str
   return (
     <Card className="p-4">
       <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">{label}</div>
-      <div className={cn("mt-1 text-3xl font-semibold text-zinc-100", tone)}>{value}</div>
+      <div className={cn("mt-1 text-2xl font-semibold text-zinc-100", tone)}>{value}</div>
       {hint && <div className="mt-1 text-xs text-zinc-500">{hint}</div>}
     </Card>
   );
@@ -20,42 +24,150 @@ const PROTECTION = {
   service_down: { label: "Service not running", tone: "red" as const, dot: "bg-red-500" },
 };
 
-/** Overview dashboard showing service/WFP enforcement status and live counts. */
-export function Dashboard({ goto }: { goto: (p: "apps" | "settings") => void }) {
-  const { snapshot, events, installService, refresh } = useStore();
+/**
+ * Overview dashboard showing real WFP enforcement status, operating mode,
+ * live ETW data usage, budget/prediction summary, top consuming apps, and
+ * a quick global kill-switch control.
+ */
+export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "settings") => void }) {
+  const { snapshot, events, installService, refresh, notify } = useStore();
+  const [traffic, setTraffic] = useState<TrafficSummary | null>(null);
+  const [budget, setBudget] = useState<BudgetOverview | null>(null);
+  const [policy, setPolicy] = useState<PolicyState | null>(null);
+  const [confirmKill, setConfirmKill] = useState(false);
+
+  const loadMetrics = useCallback(async () => {
+    try {
+      const [t, b, p] = await Promise.all([
+        api.getTrafficSummary(7),
+        api.getBudgetOverview(),
+        api.getPolicyState(),
+      ]);
+      setTraffic(t);
+      setBudget(b);
+      setPolicy(p);
+    } catch {
+      // Service may not be running; snapshot banner already communicates that.
+    }
+  }, []);
+
+  useEffect(() => {
+    loadMetrics();
+    const id = setInterval(loadMetrics, 5000);
+    return () => clearInterval(id);
+  }, [loadMetrics]);
+
+  const toggleKillSwitch = async (enable: boolean) => {
+    if (!policy) return;
+    try {
+      const next = await api.setPolicyConfig({ ...policy.config, kill_switch: enable });
+      setPolicy(next);
+      notify(enable ? "info" : "success", enable ? "Global kill switch ENABLED." : "Global kill switch disabled; normal access restored.");
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
+
   const s = snapshot?.stats;
   const p = s ? PROTECTION[s.protection] : null;
   const svc = snapshot?.service;
+  const totalToday = (traffic?.total_rx_today ?? 0) + (traffic?.total_tx_today ?? 0);
+  const topApps = (traffic?.apps ?? []).slice(0, 5);
+
+  const appNameForKey = (key: string): string => {
+    if (key === "system:idle") return "System Idle";
+    if (key === "system:kernel") return "System (Kernel)";
+    if (key.startsWith("pid:")) return `PID ${key.slice(4)}`;
+    return snapshot?.applications.find((a) => a.id === key)?.display_name ?? fileName(key);
+  };
 
   return (
     <div>
-      <PageHeader title="Dashboard" subtitle="Overview of what is running and what Ephemeter is enforcing." right={<Btn onClick={refresh}>Refresh</Btn>} />
+      <PageHeader
+        title="Dashboard"
+        subtitle="Global network status, operating mode, measured consumption, and enforcement overview."
+        right={
+          <div className="flex items-center gap-2">
+            {policy && (
+              <button
+                onClick={() => goto("policies")}
+                className="rounded-md border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-200 hover:bg-zinc-800"
+              >
+                Mode: <b className="capitalize">{policy.config.mode.replace("_", " ")}</b>
+              </button>
+            )}
+            <Btn size="sm" onClick={() => { refresh(); loadMetrics(); }}>
+              Refresh
+            </Btn>
+          </div>
+        }
+      />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-        <Stat label="Running applications" value={s?.running_apps ?? "–"} hint="Distinct executables" />
-        <Stat label="Blocked applications" value={s?.blocked_apps ?? "–"} tone={s && s.blocked_apps > 0 ? "text-red-400" : ""} hint="Active Ephemeter rules" />
-        <Stat label="Active connections" value={s?.established_connections ?? "–"} hint="TCP established" />
-        <Stat label="Listening / bound sockets" value={s?.listening_sockets ?? "–"} hint={`${s?.total_sockets ?? "–"} sockets in total`} />
+        <Stat
+          label="Data consumed today"
+          value={traffic ? fmtBytes(totalToday) : "–"}
+          hint={traffic ? `↓ ${fmtBytes(traffic.total_rx_today)} · ↑ ${fmtBytes(traffic.total_tx_today)}` : "Waiting for ETW"}
+        />
+        <Stat
+          label="Remaining allowance"
+          value={budget?.budget ? fmtBytes(budget.remaining_bytes) : "No limit"}
+          tone={budget?.exceeded ? "text-red-400" : budget?.threshold_reached ? "text-amber-300" : ""}
+          hint={budget?.budget ? `${budget.usage_pct.toFixed(1)}% of ${budget.budget.period} budget used` : "Set in Data management"}
+        />
+        <Stat
+          label="Est. days remaining"
+          value={budget?.prediction.estimated_days_remaining != null ? `${budget.prediction.estimated_days_remaining.toFixed(1)} d` : "–"}
+          hint={budget?.prediction.sufficient_data ? `Avg ${fmtBytes(budget.prediction.avg_daily_bytes)}/day` : "Collecting history"}
+        />
+        <Stat
+          label="Blocked / active"
+          value={`${s?.blocked_apps ?? "–"} / ${s?.established_connections ?? "–"}`}
+          tone={s && s.blocked_apps > 0 ? "text-red-400" : ""}
+          hint={`${s?.running_apps ?? "–"} running apps`}
+        />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
         <Card className="p-5 lg:col-span-2">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-sm font-semibold text-zinc-100">Network protection status</h2>
-            {p && <Badge tone={p.tone}>{p.label}</Badge>}
+            <div className="flex items-center gap-2">
+              {policy?.config.kill_switch && <Badge tone="red">Kill switch ON</Badge>}
+              {p && <Badge tone={p.tone}>{p.label}</Badge>}
+            </div>
           </div>
           {p && s && (
             <div className="mt-3 flex items-start gap-3">
-              <span className={cn("mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full", p.dot)} />
+              <span className={cn("mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full", policy?.config.kill_switch ? "bg-red-500" : p.dot)} />
               <div className="text-sm text-zinc-300">
-                {s.protection_detail}
-                {s.protection === "service_down" && (
-                  <div className="mt-3 flex gap-2">
+                {policy?.config.kill_switch
+                  ? "Global kill switch is active in WFP. Non-Ephemeter traffic is blocked until you disable it or run recovery."
+                  : s.protection_detail}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {s.protection === "service_down" && (
                     <Btn variant="primary" size="sm" onClick={installService}>
                       Install / start service (admin)
                     </Btn>
-                  </div>
-                )}
+                  )}
+                  {policy && (
+                    policy.config.kill_switch ? (
+                      <Btn variant="success" size="sm" onClick={() => toggleKillSwitch(false)}>
+                        Restore internet access
+                      </Btn>
+                    ) : (
+                      <Btn variant="danger" size="sm" onClick={() => setConfirmKill(true)}>
+                        Enable kill switch
+                      </Btn>
+                    )
+                  )}
+                  <Btn size="sm" onClick={() => goto("apps")}>
+                    Manage apps →
+                  </Btn>
+                  <Btn size="sm" onClick={() => goto("data")}>
+                    Data management →
+                  </Btn>
+                </div>
               </div>
             </div>
           )}
@@ -74,36 +186,46 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "settings") => void }) 
                 <dd>{svc.status.rule_count} / {svc.status.filter_count}</dd>
               </div>
               <div>
-                <dt className="text-zinc-500">UI privileges</dt>
-                <dd>{svc.ui_elevated ? "administrator" : "standard user"}</dd>
+                <dt className="text-zinc-500">Traffic monitor</dt>
+                <dd>{traffic?.active ? "ETW active" : "inactive"}</dd>
               </div>
             </dl>
           )}
           {svc?.status?.engine_error && <div className="mt-3 rounded bg-red-950/70 p-2 text-xs text-red-300">{svc.status.engine_error}</div>}
-          <div className="mt-4 text-xs text-zinc-500">
-            This status reflects the Windows Filtering Platform state reported by the service, not a UI toggle.{" "}
-            <button className="text-indigo-400 hover:underline" onClick={() => goto("apps")}>
-              Manage applications →
-            </button>
-          </div>
         </Card>
 
         <Card className="p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Process activity</h2>
-          <p className="mt-0.5 text-xs text-zinc-500">Starts and exits detected by identity (PID + creation time).</p>
-          <ul className="mt-3 max-h-56 space-y-1 overflow-auto text-xs">
-            {events.length === 0 && <li className="text-zinc-500">No changes since Ephemeter started.</li>}
-            {events.slice(0, 40).map((e) => (
-              <li key={e.id} className="flex items-center gap-2">
-                <span className={cn("h-1.5 w-1.5 rounded-full", e.kind === "started" ? "bg-emerald-500" : "bg-zinc-500")} />
-                <span className="font-medium text-zinc-200">{e.name}</span>
-                <span className="text-zinc-500">{e.pid}</span>
-                <span className="ml-auto text-zinc-500">{e.kind === "started" ? "started" : "exited"} {new Date(e.at).toLocaleTimeString()}</span>
+          <h2 className="text-sm font-semibold text-zinc-100">Top consuming apps (7d)</h2>
+          <p className="mt-0.5 text-xs text-zinc-500">Measured ETW traffic (RX + TX).</p>
+          <ul className="mt-3 space-y-2 text-xs">
+            {topApps.length === 0 && <li className="text-zinc-500">No traffic samples recorded yet.</li>}
+            {topApps.map((a) => (
+              <li key={a.app_key} className="flex items-center justify-between gap-2">
+                <span className="truncate font-medium text-zinc-200" title={a.app_key}>
+                  {appNameForKey(a.app_key)}
+                </span>
+                <span className="shrink-0 font-mono text-zinc-400">{fmtBytes(a.rx_bytes + a.tx_bytes)}</span>
               </li>
             ))}
           </ul>
         </Card>
       </div>
+
+      <Card className="mt-4 p-5">
+        <h2 className="text-sm font-semibold text-zinc-100">Recent process activity</h2>
+        <p className="mt-0.5 text-xs text-zinc-500">Starts and exits detected by identity (PID + creation time).</p>
+        <ul className="mt-3 max-h-48 space-y-1 overflow-auto text-xs">
+          {events.length === 0 && <li className="text-zinc-500">No changes since Ephemeter started.</li>}
+          {events.slice(0, 30).map((e) => (
+            <li key={e.id} className="flex items-center gap-2">
+              <span className={cn("h-1.5 w-1.5 rounded-full", e.kind === "started" ? "bg-emerald-500" : "bg-zinc-500")} />
+              <span className="font-medium text-zinc-200">{e.name}</span>
+              <span className="text-zinc-500">{e.pid}</span>
+              <span className="ml-auto text-zinc-500">{e.kind === "started" ? "started" : "exited"} {new Date(e.at).toLocaleTimeString()}</span>
+            </li>
+          ))}
+        </ul>
+      </Card>
 
       {snapshot && snapshot.errors.length > 0 && (
         <Card className="mt-4 border-amber-700/70 bg-amber-950/50 p-4 text-sm text-amber-200">
@@ -111,6 +233,35 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "settings") => void }) 
             <div key={i}>{e}</div>
           ))}
         </Card>
+      )}
+
+      {confirmKill && (
+        <Modal
+          title="Enable global internet kill switch?"
+          onClose={() => setConfirmKill(false)}
+          footer={
+            <>
+              <Btn onClick={() => setConfirmKill(false)}>Cancel</Btn>
+              <Btn
+                variant="danger"
+                onClick={async () => {
+                  setConfirmKill(false);
+                  await toggleKillSwitch(true);
+                }}
+              >
+                Enable kill switch
+              </Btn>
+            </>
+          }
+        >
+          <p>
+            This installs persistent WFP block rules across all network traffic while keeping Ephemeter itself permitted so you can turn it back off.
+          </p>
+          <p className="text-xs text-zinc-400">
+            Emergency recovery is always available via <b>Settings → Remove all Ephemeter rules</b> or running{" "}
+            <code className="rounded bg-zinc-950 px-1">ephemeter-svc.exe recover</code> as administrator.
+          </p>
+        </Modal>
       )}
     </div>
   );

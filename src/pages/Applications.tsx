@@ -1,7 +1,8 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { api } from "@/lib/api";
 import { useStore } from "@/lib/store";
-import type { Application } from "@/lib/types";
-import { dirName, fileName, fileTimeToDate, fmtDate, fmtUnix } from "@/lib/format";
+import type { Application, AppTraffic } from "@/lib/types";
+import { dirName, fileName, fileTimeToDate, fmtBytes, fmtDate, fmtUnix } from "@/lib/format";
 import { Badge, Btn, Card, Empty, PageHeader } from "@/components/ui";
 import { BlockDialog } from "@/components/BlockDialog";
 import { cn } from "@/utils/cn";
@@ -39,6 +40,26 @@ export function Applications() {
   const [filter, setFilter] = useState<Filter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [toBlock, setToBlock] = useState<Application | null>(null);
+  const [trafficByKey, setTrafficByKey] = useState<Map<string, AppTraffic>>(new Map());
+
+  useEffect(() => {
+    let active = true;
+    const load = async () => {
+      try {
+        const res = await api.getTrafficSummary(1);
+        if (!active) return;
+        setTrafficByKey(new Map(res.apps.map((a) => [a.app_key, a])));
+      } catch {
+        // Ignore if service is unavailable.
+      }
+    };
+    load();
+    const id = setInterval(load, 5000);
+    return () => {
+      active = false;
+      clearInterval(id);
+    };
+  }, []);
 
   const apps = snapshot?.applications ?? [];
   const counts = useMemo(
@@ -112,6 +133,7 @@ export function Applications() {
                 <th className="px-3 py-2">Application</th>
                 <th className="px-3 py-2">PID</th>
                 <th className="px-3 py-2">Executable</th>
+                <th className="px-3 py-2 text-right">Today (↓ / ↑)</th>
                 <th className="px-3 py-2">Network status</th>
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
@@ -150,6 +172,12 @@ export function Applications() {
                           </Badge>
                         )}
                       </td>
+                      <td className="px-3 py-2.5 text-right font-mono text-[11px] text-zinc-400">
+                        {(() => {
+                          const t = trafficByKey.get(a.id);
+                          return t ? `${fmtBytes(t.rx_today)} / ${fmtBytes(t.tx_today)}` : "—";
+                        })()}
+                      </td>
                       <td className="px-3 py-2.5">
                         <StatusCell app={a} now={now} />
                       </td>
@@ -184,7 +212,7 @@ export function Applications() {
                     {open && (
                       <tr className="bg-zinc-950/60">
                         <td />
-                        <td colSpan={5} className="px-3 pb-4 pt-1">
+                        <td colSpan={6} className="px-3 pb-4 pt-1">
                           <div className="mb-2 text-xs text-zinc-400">
                             Folder: <span className="font-mono text-zinc-300">{dirName(a.exe_path) || "—"}</span> · Connections: {a.established_count} established, {a.listening_count}{" "}
                             listening/bound
