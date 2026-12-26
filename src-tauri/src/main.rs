@@ -4,12 +4,12 @@
 mod commands;
 mod services;
 
-use netcontrol_core::{logging, nc_info};
+use ephemeter_core::{logging, nc_info};
 use std::sync::Arc;
 
 fn main() {
     let log = logging::init("ui", &logging::local_app_dir().join("logs"), "ui.log");
-    nc_info!("NetControl UI starting (log: {})", log.display());
+    nc_info!("Ephemeter UI starting (log: {})", log.display());
 
     tauri::Builder::default()
         .manage(Arc::new(services::AppState::new()))
@@ -29,7 +29,8 @@ fn main() {
             commands::firewall::install_service,
             commands::firewall::recover_now,
             commands::firewall::export_logs,
+            commands::traffic::get_traffic_summary,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running NetControl");
+        .expect("error while running Ephemeter");
 }

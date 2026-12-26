@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "NetControl",
+  "productName": "Ephemeter",
   "version": "0.1.0",
-  "identifier": "com.netcontrol.desktop",
+  "identifier": "com.ephemeter.desktop",
   "build": {
     "beforeDevCommand": "npm run dev -- --port 5173 --strictPort",
     "devUrl": "http://localhost:5173",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "NetControl",
+        "title": "Ephemeter",
         "width": 1200,
         "height": 780,
         "minWidth": 960,
@@ -26,7 +26,7 @@
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
     "resources": {
-      "resources/netcontrol-svc.exe": "netcontrol-svc.exe"
+      "resources/ephemeter-svc.exe": "ephemeter-svc.exe"
     },
     "windows": {
       "nsis": {

@@ -3,7 +3,7 @@ pub mod connection_service;
 pub mod firewall_service;
 
 use application_service::Snapshot;
-use netcontrol_core::logging;
+use ephemeter_core::logging;
 use serde::{Deserialize, Serialize};
 use std::sync::{Condvar, Mutex};
 

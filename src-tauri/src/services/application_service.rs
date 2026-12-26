@@ -5,11 +5,11 @@
 //! Tauri events.
 
 use super::{connection_service, firewall_service, AppState};
-use netcontrol_core::grouping::build_applications;
-use netcontrol_core::ipc::{IpcError, ServiceStatus};
-use netcontrol_core::models::{Application, Connection, NetStatus, ProcessInfo};
-use netcontrol_core::windows::{elevation, processes};
-use netcontrol_core::{logging, nc_error, nc_info};
+use ephemeter_core::grouping::build_applications;
+use ephemeter_core::ipc::{IpcError, ServiceStatus};
+use ephemeter_core::models::{Application, Connection, NetStatus, ProcessInfo};
+use ephemeter_core::windows::{elevation, processes};
+use ephemeter_core::{logging, nc_error, nc_info};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -70,8 +70,8 @@ fn own_paths() -> Vec<String> {
     if let Ok(exe) = std::env::current_exe() {
         v.push(exe.to_string_lossy().to_string());
         if let Some(d) = exe.parent() {
-            v.push(d.join("netcontrol-svc.exe").to_string_lossy().to_string());
-            v.push(d.join("netcontrol.exe").to_string_lossy().to_string());
+            v.push(d.join("ephemeter-svc.exe").to_string_lossy().to_string());
+            v.push(d.join("ephemeter.exe").to_string_lossy().to_string());
         }
     }
     v
@@ -79,7 +79,7 @@ fn own_paths() -> Vec<String> {
 
 pub fn start_poller(app: AppHandle) {
     std::thread::Builder::new()
-        .name("netcontrol-poller".into())
+        .name("ephemeter-poller".into())
         .spawn(move || poll_loop(app))
         .expect("failed to start poller thread");
 }
@@ -137,7 +137,7 @@ fn poll_loop(app: AppHandle) {
             Err(e) => {
                 cached_status = None;
                 let msg = match &e {
-                    IpcError::ServiceUnavailable => "The NetControl service is not running. Existing persistent blocks stay active in Windows, but rules cannot be shown or changed until the service is started.".to_string(),
+                    IpcError::ServiceUnavailable => "The Ephemeter service is not running. Existing persistent blocks stay active in Windows, but rules cannot be shown or changed until the service is started.".to_string(),
                     other => other.to_string(),
                 };
                 (None, ServiceInfo { state: "not_running".into(), status: None, message: Some(msg), ui_elevated: elevation::is_elevated() })
@@ -178,8 +178,8 @@ fn poll_loop(app: AppHandle) {
     }
 }
 
-fn compute_stats(apps: &[Application], conns: &[Connection], rules: Option<&[netcontrol_core::models::Rule]>, svc: &ServiceInfo) -> Stats {
-    use netcontrol_core::models::ConnectionKind::*;
+fn compute_stats(apps: &[Application], conns: &[Connection], rules: Option<&[ephemeter_core::models::Rule]>, svc: &ServiceInfo) -> Stats {
+    use ephemeter_core::models::ConnectionKind::*;
     let blocked = apps.iter().filter(|a| a.status == NetStatus::Blocked && a.rule.as_ref().map(|r| r.parent_path.is_none()).unwrap_or(false)).count();
     let (protection, detail) = match rules {
         None => ("service_down", svc.message.clone().unwrap_or_default()),

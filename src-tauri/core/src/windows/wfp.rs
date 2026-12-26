@@ -1,11 +1,11 @@
 //! Windows Filtering Platform enforcement.
 //!
-//! Object model (all owned by one NetControl *provider*, so everything we
+//! Object model (all owned by one Ephemeter *provider*, so everything we
 //! create can be found - and removed - by provider key):
 //!
 //! ```text
-//!  PROVIDER  "NetControl"            (persistent)
-//!   └─ SUBLAYER "NetControl block rules"  (persistent, high weight)
+//!  PROVIDER  "Ephemeter"            (persistent)
+//!   └─ SUBLAYER "Ephemeter block rules"  (persistent, high weight)
 //!        └─ FILTER x4 per blocked executable (persistent), action = BLOCK
 //!             layers: ALE_AUTH_CONNECT_V4/V6      (outbound connect / UDP send)
 //!                     ALE_AUTH_RECV_ACCEPT_V4/V6  (inbound accept / UDP receive)
@@ -17,7 +17,7 @@
 //!   name and not a PID. It matches every process running that image, which
 //!   also covers child processes spawned from the same executable.
 //! * Filters are **persistent**: the Base Filtering Engine stores them on disk
-//!   and re-activates them at boot, independent of NetControl's UI or service.
+//!   and re-activates them at boot, independent of Ephemeter's UI or service.
 //! * Every mutation runs inside a WFP **transaction**; any error aborts the
 //!   transaction, so a half-applied policy can never be committed.
 //! * Filters only ever name specific user-chosen executables. There is no
@@ -32,7 +32,7 @@ use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 
 pub const PROVIDER_KEY: GUID = GUID::from_u128(0x4e43_5f50_524f_5649_4445_5231_0000_0001);
 pub const SUBLAYER_KEY: GUID = GUID::from_u128(0x4e43_5f53_5542_4c41_5945_5231_0000_0001);
-const NAME_PREFIX: &str = "NetControl block: ";
+const NAME_PREFIX: &str = "Ephemeter block: ";
 
 const E_ALREADY_EXISTS: u32 = 0x8032_0009;
 const E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
@@ -92,7 +92,7 @@ pub struct FilterInfo {
 
 impl Engine {
     pub fn open() -> Result<Engine, String> {
-        let name = wide("NetControl");
+        let name = wide("Ephemeter");
         let mut session = FWPM_SESSION0::default();
         session.displayData.name = PWSTR(name.as_ptr() as *mut u16);
         session.txnWaitTimeoutInMSec = 10_000; // never wait forever for the engine lock
@@ -132,8 +132,8 @@ impl Engine {
 
     /// Create the persistent provider + sublayer if they do not exist yet.
     pub fn ensure_base(&self) -> Result<(), String> {
-        let pname = wide("NetControl");
-        let pdesc = wide("Per-application network blocking managed by NetControl");
+        let pname = wide("Ephemeter");
+        let pdesc = wide("Per-application network blocking managed by Ephemeter");
         let mut provider = FWPM_PROVIDER0::default();
         provider.providerKey = PROVIDER_KEY;
         provider.displayData.name = PWSTR(pname.as_ptr() as *mut u16);
@@ -144,7 +144,7 @@ impl Engine {
             return Err(format!("FwpmProviderAdd0 failed: {}", describe(rc)));
         }
 
-        let sname = wide("NetControl block rules");
+        let sname = wide("Ephemeter block rules");
         let mut provider_key = PROVIDER_KEY;
         let mut sub = FWPM_SUBLAYER0::default();
         sub.subLayerKey = SUBLAYER_KEY;
@@ -171,7 +171,7 @@ impl Engine {
         let result = (|| {
             let display = wide(&format!("{NAME_PREFIX}{exe_path}"));
             for (layer_name, layer) in layers() {
-                let desc = wide(&format!("NetControl persistent block rule ({layer_name})"));
+                let desc = wide(&format!("Ephemeter persistent block rule ({layer_name})"));
                 let mut provider_key = PROVIDER_KEY;
                 let mut cond = FWPM_FILTER_CONDITION0::default();
                 cond.fieldKey = FWPM_CONDITION_ALE_APP_ID;
@@ -205,7 +205,7 @@ impl Engine {
         result
     }
 
-    /// Enumerate every filter that belongs to the NetControl provider.
+    /// Enumerate every filter that belongs to the Ephemeter provider.
     ///
     /// Done client-side over the full filter list on purpose: a provider
     /// enumeration template with an unspecified layer is easy to get subtly
@@ -300,7 +300,7 @@ impl Engine {
         })
     }
 
-    /// Recovery: delete every filter owned by NetControl, then the sublayer and
+    /// Recovery: delete every filter owned by Ephemeter, then the sublayer and
     /// the provider. Safe to run repeatedly and when nothing exists.
     pub fn remove_everything(&self) -> Result<u32, String> {
         self.transaction(|e| {
@@ -322,7 +322,7 @@ impl Engine {
     }
 }
 
-/// Number of NetControl filters per normalized executable path.
+/// Number of Ephemeter filters per normalized executable path.
 pub fn count_by_path(filters: &[FilterInfo]) -> std::collections::HashMap<String, u32> {
     let mut m = std::collections::HashMap::new();
     for f in filters {

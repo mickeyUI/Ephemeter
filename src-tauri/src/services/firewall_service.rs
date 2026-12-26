@@ -1,10 +1,10 @@
 //! UI-side client for the elevated enforcement service. The UI never touches
 //! WFP itself; it only sends validated requests over the named pipe.
 
-use netcontrol_core::ipc::{client, BlockResult, IpcError, Request, ServiceStatus, SERVICE_NAME};
-use netcontrol_core::models::Rule;
-use netcontrol_core::windows::elevation;
-use netcontrol_core::{nc_info, nc_warn};
+use ephemeter_core::ipc::{client, BlockResult, IpcError, Request, ServiceStatus, SERVICE_NAME};
+use ephemeter_core::models::Rule;
+use ephemeter_core::windows::elevation;
+use ephemeter_core::{nc_info, nc_warn};
 use std::path::PathBuf;
 
 pub fn list_rules() -> Result<Vec<Rule>, IpcError> {
@@ -34,29 +34,29 @@ pub fn read_service_log(max_lines: usize) -> Result<String, IpcError> {
 pub fn friendly(e: IpcError) -> String {
     match e {
         IpcError::ServiceUnavailable => format!(
-            "The NetControl service ('{SERVICE_NAME}') is not running, so rules cannot be changed. Open Settings → Install / start service (needs administrator approval)."
+            "The Ephemeter service ('{SERVICE_NAME}') is not running, so rules cannot be changed. Open Settings → Install / start service (needs administrator approval)."
         ),
         IpcError::Protocol(m) => m,
-        IpcError::Io(m) => format!("Could not talk to the NetControl service: {m}"),
+        IpcError::Io(m) => format!("Could not talk to the Ephemeter service: {m}"),
     }
 }
 
 fn service_exe() -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let p = exe.parent().ok_or("no parent directory")?.join("netcontrol-svc.exe");
+    let p = exe.parent().ok_or("no parent directory")?.join("ephemeter-svc.exe");
     if p.is_file() {
         Ok(p)
     } else {
-        Err(format!("netcontrol-svc.exe was not found next to the application ({}). Build it with `cargo build -p netcontrol-service`.", p.display()))
+        Err(format!("ephemeter-svc.exe was not found next to the application ({}). Build it with `cargo build -p ephemeter-service`.", p.display()))
     }
 }
 
-/// Launch an elevated console that runs `netcontrol-svc <args>` and waits for a key,
+/// Launch an elevated console that runs `ephemeter-svc <args>` and waits for a key,
 /// so the user can read the result. The UAC prompt is the permission boundary.
 fn run_svc_elevated(args: &str) -> Result<(), String> {
     let svc = service_exe()?;
     let cmdline = format!("/c \"\"{}\" {} & pause\"", svc.display(), args);
-    nc_info!("launching elevated: netcontrol-svc {args}");
+    nc_info!("launching elevated: ephemeter-svc {args}");
     elevation::run_elevated("cmd.exe", &cmdline)
 }
 
@@ -67,14 +67,14 @@ pub fn install_service() -> Result<String, String> {
     Ok("An elevated window was opened to install the service. Approve the UAC prompt, then wait for the status to turn green.".into())
 }
 
-/// Remove all NetControl rules. Prefers the service; falls back to an elevated CLI run.
+/// Remove all Ephemeter rules. Prefers the service; falls back to an elevated CLI run.
 pub fn recover() -> Result<String, String> {
     match client::call_typed::<u32>(&Request::RecoverAll) {
-        Ok(n) => Ok(format!("Removed {n} NetControl filter(s) and all stored rules. Normal network access is restored.")),
+        Ok(n) => Ok(format!("Removed {n} Ephemeter filter(s) and all stored rules. Normal network access is restored.")),
         Err(IpcError::ServiceUnavailable) => {
             nc_warn!("service unavailable - falling back to elevated CLI recovery");
             run_svc_elevated("recover")?;
-            Ok("Service not running: an elevated recovery window was opened. Approve the UAC prompt; it removes every NetControl rule directly from Windows Filtering Platform.".into())
+            Ok("Service not running: an elevated recovery window was opened. Approve the UAC prompt; it removes every Ephemeter rule directly from Windows Filtering Platform.".into())
         }
         Err(e) => Err(friendly(e)),
     }

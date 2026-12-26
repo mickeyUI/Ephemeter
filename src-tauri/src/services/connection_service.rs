@@ -2,8 +2,8 @@
 //! with its owning application. Rows that vanish between refreshes simply do
 //! not appear in the next snapshot; the frontend keeps no stale copies.
 
-use netcontrol_core::models::Connection;
-use netcontrol_core::windows::networking;
+use ephemeter_core::models::Connection;
+use ephemeter_core::windows::networking;
 
 pub fn read_connections() -> Result<Vec<Connection>, String> {
     networking::list_connections()

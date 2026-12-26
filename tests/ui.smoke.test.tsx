@@ -66,7 +66,7 @@ const tick = () => act(async () => { await new Promise((r) => setTimeout(r, 20))
 const text = (el: Element | null) => el?.textContent ?? "";
 const byText = (sel: string, t: string) => [...document.querySelectorAll(sel)].find((e) => text(e).includes(t)) as HTMLElement | undefined;
 
-describe("NetControl UI", () => {
+describe("Ephemeter UI", () => {
   it("renders, filters, and sends the right block command", async () => {
     const { default: App } = await import("../src/App");
     const host = document.createElement("div");

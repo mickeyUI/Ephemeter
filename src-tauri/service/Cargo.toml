@@ -1,14 +1,14 @@
 [package]
-name = "netcontrol-service"
+name = "ephemeter-service"
 version = "0.1.0"
 edition = "2021"
 
 [[bin]]
-name = "netcontrol-svc"
+name = "ephemeter-svc"
 path = "src/main.rs"
 
 [dependencies]
-netcontrol-core = { path = "../core" }
+ephemeter-core = { path = "../core" }
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]

@@ -3,16 +3,18 @@ import { useStore } from "@/lib/store";
 import type { Settings as S } from "@/lib/types";
 import { Btn, Card, Modal, PageHeader } from "@/components/ui";
 
+/** Titled dark card section used to group related settings controls. */
 function Section({ title, desc, children }: { title: string; desc?: string; children: React.ReactNode }) {
   return (
     <Card className="p-5">
-      <h2 className="text-sm font-semibold text-slate-900">{title}</h2>
-      {desc && <p className="mt-0.5 text-xs text-slate-500">{desc}</p>}
+      <h2 className="text-sm font-semibold text-zinc-100">{title}</h2>
+      {desc && <p className="mt-0.5 text-xs text-zinc-400">{desc}</p>}
       <div className="mt-4 space-y-3">{children}</div>
     </Card>
   );
 }
 
+/** Settings page for service management, polling preferences, recovery, and logs. */
 export function Settings() {
   const { settings, saveSettings, snapshot, installService, recover, exportLogs } = useStore();
   const [draft, setDraft] = useState<S | null>(null);
@@ -27,29 +29,29 @@ export function Settings() {
     <div className="max-w-3xl space-y-4">
       <PageHeader title="Settings" subtitle="Preferences, service management and recovery." />
 
-      <Section title="Enforcement service" desc="WFP changes need administrator rights. NetControl keeps the UI unprivileged and delegates them to a small Windows service.">
+      <Section title="Enforcement service" desc="WFP changes need administrator rights. Ephemeter keeps the UI unprivileged and delegates them to a small Windows service.">
         <div className="flex items-center justify-between gap-3">
-          <div className="text-sm text-slate-700">
+          <div className="text-sm text-zinc-300">
             {svc?.state === "running" ? (
               <>
-                <span className="font-medium text-emerald-700">Running</span>
-                {svc.status && <span className="text-slate-500"> · v{svc.status.version} · {svc.status.elevated ? "elevated (LocalSystem)" : "NOT elevated"}</span>}
+                <span className="font-medium text-emerald-400">Running</span>
+                {svc.status && <span className="text-zinc-400"> · v{svc.status.version} · {svc.status.elevated ? "elevated (LocalSystem)" : "NOT elevated"}</span>}
               </>
             ) : (
-              <span className="font-medium text-red-700">Not running</span>
+              <span className="font-medium text-red-400">Not running</span>
             )}
-            {svc?.message && <div className="mt-1 text-xs text-slate-500">{svc.message}</div>}
+            {svc?.message && <div className="mt-1 text-xs text-zinc-400">{svc.message}</div>}
           </div>
           <Btn variant="primary" onClick={installService}>
             Install / start service…
           </Btn>
         </div>
-        <p className="text-xs text-slate-500">
-          Clicking opens a Windows UAC prompt once. The service is installed from the folder containing <code>netcontrol-svc.exe</code>; release installs must live under
+        <p className="text-xs text-zinc-500">
+          Clicking opens a Windows UAC prompt once. The service is installed from the folder containing <code>ephemeter-svc.exe</code>; release installs must live under
           Program Files (the installer refuses user-writable folders).
         </p>
         {svc?.status && (
-          <div className="rounded bg-slate-50 p-2 font-mono text-[11px] text-slate-600">
+          <div className="rounded border border-zinc-800 bg-zinc-950 p-2 font-mono text-[11px] text-zinc-400">
             DB: {svc.status.db_path}
             <br />
             Log: {svc.status.log_path}
@@ -58,13 +60,13 @@ export function Settings() {
       </Section>
 
       <Section title="Monitoring">
-        <label className="flex items-center justify-between gap-4 text-sm">
+        <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
           <span>
             Refresh interval
-            <span className="block text-xs text-slate-500">How often processes and connections are re-read.</span>
+            <span className="block text-xs text-zinc-500">How often processes and connections are re-read.</span>
           </span>
           <select
-            className="rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
             value={draft?.refresh_secs ?? 3}
             onChange={(e) => draft && setDraft({ ...draft, refresh_secs: Number(e.target.value) })}
           >
@@ -75,10 +77,10 @@ export function Settings() {
             ))}
           </select>
         </label>
-        <label className="flex items-center justify-between gap-4 text-sm">
+        <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
           <span>
             Rollback window for new blocks
-            <span className="block text-xs text-slate-500">
+            <span className="block text-xs text-zinc-500">
               A new rule is removed automatically after this many seconds unless you press “Keep rule”. The service enforces this even if the UI is closed or crashes. 0 = off.
             </span>
           </span>
@@ -86,15 +88,15 @@ export function Settings() {
             type="number"
             min={0}
             max={600}
-            className="w-24 rounded-md border border-slate-300 px-2 py-1.5 text-sm"
+            className="w-24 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1.5 text-sm text-zinc-100"
             value={draft?.confirm_secs ?? 0}
             onChange={(e) => draft && setDraft({ ...draft, confirm_secs: Math.max(0, Math.min(600, Number(e.target.value) || 0)) })}
           />
         </label>
-        <label className="flex items-center justify-between gap-4 text-sm">
+        <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
           <span>
             Include running child processes by default
-            <span className="block text-xs text-slate-500">Pre-selects the option in the block dialog.</span>
+            <span className="block text-xs text-zinc-500">Pre-selects the option in the block dialog.</span>
           </span>
           <input type="checkbox" checked={draft?.include_children ?? false} onChange={(e) => draft && setDraft({ ...draft, include_children: e.target.checked })} />
         </label>
@@ -103,39 +105,39 @@ export function Settings() {
             Save
           </Btn>
         </div>
-        <div className="flex items-center justify-between border-t border-slate-100 pt-3 text-sm text-slate-400">
+        <div className="flex items-center justify-between border-t border-zinc-800 pt-3 text-sm text-zinc-500">
           <span>
-            Start NetControl with Windows
-            <span className="block text-xs">Optional for Milestone 1 - not implemented. (Block rules themselves are restored by the service at boot, no UI needed.)</span>
+            Start Ephemeter with Windows
+            <span className="block text-xs">Not yet implemented. (Block rules themselves are restored by the service at boot, no UI needed.)</span>
           </span>
           <input type="checkbox" disabled />
         </div>
       </Section>
 
-      <Section title="Recovery" desc="If something is wrong with connectivity, this removes everything NetControl installed.">
+      <Section title="Recovery" desc="If something is wrong with connectivity, this removes everything Ephemeter installed.">
         <div className="flex items-center justify-between gap-3">
-          <div className="text-sm text-slate-700">
+          <div className="text-sm text-zinc-300">
             Restore firewall rules
-            <span className="block text-xs text-slate-500">
-              Deletes every NetControl filter, the sublayer and the provider from Windows Filtering Platform, and clears all stored rules. Other firewall rules are never touched.
+            <span className="block text-xs text-zinc-500">
+              Deletes every Ephemeter filter, the sublayer and the provider from Windows Filtering Platform, and clears all stored rules. Other firewall rules are never touched.
             </span>
           </div>
           <Btn variant="danger" onClick={() => setConfirmRecover(true)}>
-            Remove all NetControl rules
+            Remove all Ephemeter rules
           </Btn>
         </div>
-        <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
+        <div className="rounded-md border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400">
           <b>If the app or service will not start:</b> open an administrator Command Prompt and run
-          <pre className="mt-1 rounded bg-slate-900 p-2 text-slate-100">"C:\Program Files\NetControl\netcontrol-svc.exe" recover</pre>
+          <pre className="mt-1 rounded bg-black/60 p-2 text-zinc-200">"C:\Program Files\Ephemeter\ephemeter-svc.exe" recover</pre>
           This works without the UI and without the service running.
         </div>
       </Section>
 
       <Section title="Diagnostics">
         <div className="flex items-center justify-between gap-3">
-          <div className="text-sm text-slate-700">
+          <div className="text-sm text-zinc-300">
             Export diagnostic logs
-            <span className="block text-xs text-slate-500">Service log, UI log, rules and service state, saved as a text file in your Documents folder.</span>
+            <span className="block text-xs text-zinc-500">Service log, UI log, rules and service state, saved as a text file in your Documents folder.</span>
           </div>
           <Btn
             onClick={async () => {
@@ -145,12 +147,12 @@ export function Settings() {
             Export…
           </Btn>
         </div>
-        {exported && <div className="rounded bg-emerald-50 p-2 font-mono text-xs break-all text-emerald-800">{exported}</div>}
+        {exported && <div className="rounded border border-emerald-800/70 bg-emerald-950/60 p-2 font-mono text-xs break-all text-emerald-300">{exported}</div>}
       </Section>
 
       {confirmRecover && (
         <Modal
-          title="Remove all NetControl rules?"
+          title="Remove all Ephemeter rules?"
           onClose={() => setConfirmRecover(false)}
           footer={
             <>

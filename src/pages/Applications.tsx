@@ -8,6 +8,7 @@ import { cn } from "@/utils/cn";
 
 type Filter = "all" | "allowed" | "blocked" | "active";
 
+/** Renders network permission, enforcement, and probation badges for an application row. */
 function StatusCell({ app, now }: { app: Application; now: number }) {
   const r = app.rule;
   const remaining = r?.pending_until ? Math.max(0, r.pending_until - Math.floor(now / 1000)) : null;
@@ -16,13 +17,13 @@ function StatusCell({ app, now }: { app: Application; now: number }) {
       <div className="flex flex-wrap items-center gap-1.5">
         {app.status === "blocked" && <Badge tone="red">Blocked</Badge>}
         {app.status === "allowed" && <Badge tone="green">Allowed</Badge>}
-        {app.status === "unknown" && <Badge tone="amber" title="The NetControl service is not reachable, so the real state is unknown.">Unknown</Badge>}
+        {app.status === "unknown" && <Badge tone="amber" title="The Ephemeter service is not reachable, so the real state is unknown.">Unknown</Badge>}
         {app.uses_network && <Badge tone="blue">{app.established_count} active</Badge>}
         {r && !r.enforced && <Badge tone="amber" title="Rule is stored but WFP filters are missing">not enforced</Badge>}
         {remaining !== null && <Badge tone="amber">probation {remaining}s</Badge>}
       </div>
       {r && (
-        <div className="text-xs text-slate-500">
+        <div className="text-xs text-zinc-500">
           Rule applied {fmtUnix(r.created_at)}
           {r.parent_path && <span> · child of {fileName(r.parent_path)}</span>}
         </div>
@@ -31,6 +32,7 @@ function StatusCell({ app, now }: { app: Application; now: number }) {
   );
 }
 
+/** Applications page listing grouped running executables and active block rules. */
 export function Applications() {
   const { snapshot, busyApp, unblock, confirm, now, refresh } = useStore();
   const [q, setQ] = useState("");
@@ -80,12 +82,12 @@ export function Applications() {
         right={<Btn onClick={refresh}>Refresh</Btn>}
       />
       <Card>
-        <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 p-3">
+        <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800 p-3">
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Search name, path or PID…"
-            className="w-72 rounded-md border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+            className="w-72 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
           />
           <div className="flex gap-1">
             {tabs.map((t) => (
@@ -94,17 +96,17 @@ export function Applications() {
                 onClick={() => setFilter(t.id)}
                 className={cn(
                   "rounded-md px-3 py-1.5 text-sm font-medium",
-                  filter === t.id ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100",
+                  filter === t.id ? "bg-indigo-600 text-white" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
                 )}
               >
-                {t.label} <span className={cn("ml-1 text-xs", filter === t.id ? "text-indigo-100" : "text-slate-400")}>{counts[t.id]}</span>
+                {t.label} <span className={cn("ml-1 text-xs", filter === t.id ? "text-indigo-200" : "text-zinc-500")}>{counts[t.id]}</span>
               </button>
             ))}
           </div>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+            <thead className="bg-zinc-950/70 text-xs uppercase tracking-wide text-zinc-400">
               <tr>
                 <th className="w-8 px-3 py-2" />
                 <th className="px-3 py-2">Application</th>
@@ -114,32 +116,32 @@ export function Applications() {
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-zinc-800/80">
               {rows.map((a) => {
                 const open = expanded === a.id;
                 const busy = busyApp === a.id;
                 const pending = a.rule?.pending_until != null;
                 return (
                   <Fragment key={a.id}>
-                    <tr className={cn("align-top hover:bg-slate-50", a.status === "blocked" && "bg-red-50/30")}>
+                    <tr className={cn("align-top hover:bg-zinc-800/40", a.status === "blocked" && "bg-red-950/20")}>
                       <td className="px-3 py-2.5">
-                        <button className="text-slate-400 hover:text-slate-700" onClick={() => setExpanded(open ? null : a.id)} aria-label="Details">
+                        <button className="text-zinc-500 hover:text-zinc-200" onClick={() => setExpanded(open ? null : a.id)} aria-label="Details">
                           {open ? "▾" : "▸"}
                         </button>
                       </td>
                       <td className="px-3 py-2.5">
-                        <div className="font-medium text-slate-900">{a.display_name}</div>
-                        <div className="text-xs text-slate-500">
+                        <div className="font-medium text-zinc-100">{a.display_name}</div>
+                        <div className="text-xs text-zinc-500">
                           {a.name}
                           {a.running ? ` · ${a.process_count} process${a.process_count === 1 ? "" : "es"}` : " · not running"}
                         </div>
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-slate-600">
+                      <td className="px-3 py-2.5 font-mono text-xs text-zinc-400">
                         {a.pids.length === 0 ? "—" : a.pids.slice(0, 3).join(", ") + (a.pids.length > 3 ? ` +${a.pids.length - 3}` : "")}
                       </td>
                       <td className="max-w-xs px-3 py-2.5">
                         {a.exe_path ? (
-                          <div title={a.exe_path} className="truncate font-mono text-xs text-slate-600">
+                          <div title={a.exe_path} className="truncate font-mono text-xs text-zinc-400">
                             {a.exe_path}
                           </div>
                         ) : (
@@ -167,7 +169,7 @@ export function Applications() {
                               size="sm"
                               variant="danger"
                               disabled={busy || !a.can_block || a.status === "unknown"}
-                              title={a.cannot_block_reason ?? (a.status === "unknown" ? "NetControl service is not running" : "Block network access")}
+                              title={a.cannot_block_reason ?? (a.status === "unknown" ? "Ephemeter service is not running" : "Block network access")}
                               onClick={() => setToBlock(a)}
                             >
                               Block
@@ -175,23 +177,23 @@ export function Applications() {
                           )}
                         </div>
                         {!a.can_block && a.status !== "blocked" && (
-                          <div className="mt-1 max-w-[16rem] text-right text-[11px] leading-tight text-slate-400">{a.cannot_block_reason}</div>
+                          <div className="mt-1 max-w-[16rem] text-right text-[11px] leading-tight text-zinc-500">{a.cannot_block_reason}</div>
                         )}
                       </td>
                     </tr>
                     {open && (
-                      <tr className="bg-slate-50">
+                      <tr className="bg-zinc-950/60">
                         <td />
                         <td colSpan={5} className="px-3 pb-4 pt-1">
-                          <div className="mb-2 text-xs text-slate-500">
-                            Folder: <span className="font-mono">{dirName(a.exe_path) || "—"}</span> · Connections: {a.established_count} established, {a.listening_count}{" "}
+                          <div className="mb-2 text-xs text-zinc-400">
+                            Folder: <span className="font-mono text-zinc-300">{dirName(a.exe_path) || "—"}</span> · Connections: {a.established_count} established, {a.listening_count}{" "}
                             listening/bound
                           </div>
                           {a.processes.length === 0 ? (
-                            <div className="text-xs text-slate-500">No running processes. The rule stays active for future launches.</div>
+                            <div className="text-xs text-zinc-500">No running processes. The rule stays active for future launches.</div>
                           ) : (
                             <table className="w-full text-xs">
-                              <thead className="text-slate-500">
+                              <thead className="text-zinc-500">
                                 <tr>
                                   <th className="py-1 pr-4 text-left font-medium">PID</th>
                                   <th className="py-1 pr-4 text-left font-medium">Parent PID</th>
@@ -199,7 +201,7 @@ export function Applications() {
                                   <th className="py-1 text-left font-medium">Name</th>
                                 </tr>
                               </thead>
-                              <tbody className="font-mono text-slate-700">
+                              <tbody className="font-mono text-zinc-300">
                                 {a.processes.map((p) => (
                                   <tr key={`${p.pid}:${p.start_time}`}>
                                     <td className="py-0.5 pr-4">{p.pid}</td>

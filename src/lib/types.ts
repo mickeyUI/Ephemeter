@@ -124,3 +124,28 @@ export interface BlockResult {
   remaining_ipv6: number;
   warnings: string[];
 }
+
+export interface AppTraffic {
+  app_key: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  rx_today: number;
+  tx_today: number;
+}
+
+export interface TrafficBucket {
+  bucket_start: number;
+  bucket_secs: number;
+  rx_bytes: number;
+  tx_bytes: number;
+}
+
+export interface TrafficSummary {
+  active: boolean;
+  error: string | null;
+  method: string;
+  total_rx_today: number;
+  total_tx_today: number;
+  apps: AppTraffic[];
+  hourly_today: TrafficBucket[];
+}

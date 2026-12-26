@@ -1,7 +1,7 @@
 use crate::services::{firewall_service, AppState};
-use netcontrol_core::ipc::BlockResult;
-use netcontrol_core::windows::processes;
-use netcontrol_core::{logging, nc_info};
+use ephemeter_core::ipc::BlockResult;
+use ephemeter_core::windows::processes;
+use ephemeter_core::{logging, nc_info};
 use std::sync::Arc;
 use tauri::State;
 
@@ -9,7 +9,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
     tauri::async_runtime::spawn_blocking(f).await.map_err(|e| format!("task failed: {e}"))?
 }
 
-fn find_app(state: &AppState, app_id: &str) -> Result<netcontrol_core::models::Application, String> {
+fn find_app(state: &AppState, app_id: &str) -> Result<ephemeter_core::models::Application, String> {
     let snap = state.snapshot.lock().map_err(|_| "state poisoned".to_string())?;
     snap.applications.iter().find(|a| a.id == app_id).cloned().ok_or_else(|| "Application not found (it may have just exited). Refresh and try again.".to_string())
 }
@@ -82,7 +82,7 @@ pub async fn export_logs(state: State<'_, Arc<AppState>>) -> Result<String, Stri
     let snap = state.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
     blocking(move || {
         let mut out = String::new();
-        out.push_str(&format!("NetControl diagnostics - {}\n", logging::timestamp(logging::now_secs())));
+        out.push_str(&format!("Ephemeter diagnostics - {}\n", logging::timestamp(logging::now_secs())));
         out.push_str(&format!("UI version: {}\n\n", env!("CARGO_PKG_VERSION")));
         out.push_str("== Service state ==\n");
         out.push_str(&serde_json::to_string_pretty(&snap.service).unwrap_or_default());
@@ -104,7 +104,7 @@ pub async fn export_logs(state: State<'_, Arc<AppState>>) -> Result<String, Stri
 
         let dir = std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Documents")).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
         let stamp = logging::timestamp(logging::now_secs()).replace([':', ' '], "-");
-        let file = dir.join(format!("NetControl-diagnostics-{stamp}.txt"));
+        let file = dir.join(format!("Ephemeter-diagnostics-{stamp}.txt"));
         std::fs::write(&file, out).map_err(|e| format!("could not write {}: {e}", file.display()))?;
         nc_info!("diagnostics exported to {}", file.display());
         Ok(file.to_string_lossy().to_string())

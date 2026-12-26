@@ -1,5 +1,5 @@
 use crate::services::AppState;
-use netcontrol_core::models::Connection;
+use ephemeter_core::models::Connection;
 use std::sync::Arc;
 use tauri::State;
 

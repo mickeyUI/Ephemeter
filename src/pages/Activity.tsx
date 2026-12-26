@@ -6,6 +6,7 @@ import { cn } from "@/utils/cn";
 
 type View = "established" | "listening" | "all";
 
+/** Map a connection classification to a semantic status badge. */
 function kindBadge(c: Connection) {
   switch (c.kind) {
     case "established":
@@ -19,6 +20,7 @@ function kindBadge(c: Connection) {
   }
 }
 
+/** Network activity page displaying live TCP/UDP sockets grouped by application. */
 export function Activity() {
   const { snapshot } = useStore();
   const [view, setView] = useState<View>("established");
@@ -57,40 +59,43 @@ export function Activity() {
         subtitle="Live socket table from Windows (IP Helper), grouped by application. Shows what is open - not how much data was transferred."
       />
       <Card>
-        <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 p-3">
+        <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800 p-3">
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder="Filter by app, IP, port or PID…"
-            className="w-72 rounded-md border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+            className="w-72 rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-sm text-zinc-100 placeholder-zinc-500 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
           />
           <div className="flex gap-1">
             {tabs.map((t) => (
               <button
                 key={t.id}
                 onClick={() => setView(t.id)}
-                className={cn("rounded-md px-3 py-1.5 text-sm font-medium", view === t.id ? "bg-indigo-600 text-white" : "text-slate-600 hover:bg-slate-100")}
+                className={cn(
+                  "rounded-md px-3 py-1.5 text-sm font-medium",
+                  view === t.id ? "bg-indigo-600 text-white" : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200",
+                )}
               >
-                {t.label} <span className={cn("ml-1 text-xs", view === t.id ? "text-indigo-100" : "text-slate-400")}>{t.n ?? "–"}</span>
+                {t.label} <span className={cn("ml-1 text-xs", view === t.id ? "text-indigo-200" : "text-zinc-500")}>{t.n ?? "–"}</span>
               </button>
             ))}
           </div>
-          <div className="ml-auto text-xs text-slate-500">{total} shown</div>
+          <div className="ml-auto text-xs text-zinc-500">{total} shown</div>
         </div>
 
         {groups.length === 0 ? (
           <Empty>{snapshot ? "No connections match." : "Waiting for the first scan…"}</Empty>
         ) : (
-          <div className="divide-y divide-slate-200">
+          <div className="divide-y divide-zinc-800">
             {groups.map(([key, g]) => (
               <div key={key}>
-                <div className="flex items-center gap-2 bg-slate-50 px-4 py-2">
-                  <span className="text-sm font-semibold text-slate-900">{g.name}</span>
-                  <span className="text-xs text-slate-500">{g.items.length} socket{g.items.length === 1 ? "" : "s"}</span>
+                <div className="flex items-center gap-2 bg-zinc-950/70 px-4 py-2">
+                  <span className="text-sm font-semibold text-zinc-100">{g.name}</span>
+                  <span className="text-xs text-zinc-500">{g.items.length} socket{g.items.length === 1 ? "" : "s"}</span>
                   {g.blocked && <Badge tone="red">Blocked</Badge>}
                 </div>
                 <table className="w-full text-left text-sm">
-                  <thead className="text-xs uppercase tracking-wide text-slate-400">
+                  <thead className="text-xs uppercase tracking-wide text-zinc-500">
                     <tr>
                       <th className="px-4 py-1.5 font-medium">Remote IP</th>
                       <th className="px-4 py-1.5 font-medium">Remote port</th>
@@ -100,11 +105,11 @@ export function Activity() {
                       <th className="px-4 py-1.5 font-medium">PID</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 font-mono text-xs text-slate-700">
+                  <tbody className="divide-y divide-zinc-800/70 font-mono text-xs text-zinc-300">
                     {g.items.map((c, i) => (
-                      <tr key={i} className="hover:bg-slate-50">
-                        <td className="px-4 py-1.5">{c.remote_addr || <span className="text-slate-400">—</span>}</td>
-                        <td className="px-4 py-1.5">{c.kind === "established" || c.kind === "transitional" ? c.remote_port : <span className="text-slate-400">—</span>}</td>
+                      <tr key={i} className="hover:bg-zinc-800/40">
+                        <td className="px-4 py-1.5">{c.remote_addr || <span className="text-zinc-600">—</span>}</td>
+                        <td className="px-4 py-1.5">{c.kind === "established" || c.kind === "transitional" ? c.remote_port : <span className="text-zinc-600">—</span>}</td>
                         <td className="px-4 py-1.5">
                           {c.protocol}
                           {c.ipv6 ? "v6" : "v4"}

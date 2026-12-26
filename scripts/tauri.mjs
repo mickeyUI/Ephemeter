@@ -7,7 +7,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const cargoManifest = path.join(repoRoot, "src-tauri", "Cargo.toml");
 const stagedServiceDir = path.join(repoRoot, "src-tauri", "resources");
-const stagedServicePath = path.join(stagedServiceDir, "netcontrol-svc.exe");
+const stagedServicePath = path.join(stagedServiceDir, "ephemeter-svc.exe");
 const tauriCliPath = path.join(repoRoot, "node_modules", "@tauri-apps", "cli", "tauri.js");
 
 /**
@@ -40,12 +40,12 @@ function isReleaseBuild(subcommand, args) {
 }
 
 /**
- * Build `netcontrol-svc.exe` for Windows via Cargo and copy it to the staged
+ * Build `ephemeter-svc.exe` for Windows via Cargo and copy it to the staged
  * Tauri resource path so both `tauri dev` and installer bundling have the binary.
  * Exits immediately with a non-zero status on any failure instead of falling back.
  */
 function prepareService({ release, target }) {
-  const cargoArgs = ["build", "--manifest-path", cargoManifest, "-p", "netcontrol-service"];
+  const cargoArgs = ["build", "--manifest-path", cargoManifest, "-p", "ephemeter-service"];
   if (release) {
     cargoArgs.push("--release");
   }
@@ -54,15 +54,15 @@ function prepareService({ release, target }) {
   }
 
   const profileDir = release ? "release" : "debug";
-  const label = `netcontrol-service (${profileDir}${target ? `, ${target}` : ""})`;
-  console.log(`[netcontrol] Building ${label}...`);
+  const label = `ephemeter-service (${profileDir}${target ? `, ${target}` : ""})`;
+  console.log(`[ephemeter] Building ${label}...`);
 
   const result = spawnSync("cargo", cargoArgs, {
     cwd: repoRoot,
     stdio: "inherit",
   });
   if (result.error) {
-    console.error(`[netcontrol] Failed to run cargo: ${result.error.message}`);
+    console.error(`[ephemeter] Failed to run cargo: ${result.error.message}`);
     process.exit(1);
   }
   if (result.status !== 0) {
@@ -70,17 +70,17 @@ function prepareService({ release, target }) {
   }
 
   const builtBinary = target
-    ? path.join(repoRoot, "src-tauri", "target", target, profileDir, "netcontrol-svc.exe")
-    : path.join(repoRoot, "src-tauri", "target", profileDir, "netcontrol-svc.exe");
+    ? path.join(repoRoot, "src-tauri", "target", target, profileDir, "ephemeter-svc.exe")
+    : path.join(repoRoot, "src-tauri", "target", profileDir, "ephemeter-svc.exe");
 
   if (!existsSync(builtBinary)) {
-    console.error(`[netcontrol] Expected service executable was not produced at: ${builtBinary}`);
+    console.error(`[ephemeter] Expected service executable was not produced at: ${builtBinary}`);
     process.exit(1);
   }
 
   mkdirSync(stagedServiceDir, { recursive: true });
   copyFileSync(builtBinary, stagedServicePath);
-  console.log(`[netcontrol] Staged ${builtBinary} -> ${stagedServicePath}`);
+  console.log(`[ephemeter] Staged ${builtBinary} -> ${stagedServicePath}`);
 }
 
 /**
@@ -89,7 +89,7 @@ function prepareService({ release, target }) {
  */
 function runTauri(args, env = process.env) {
   if (!existsSync(tauriCliPath)) {
-    console.error(`[netcontrol] Tauri CLI not found at ${tauriCliPath}. Run \`npm install\` first.`);
+    console.error(`[ephemeter] Tauri CLI not found at ${tauriCliPath}. Run \`npm install\` first.`);
     process.exit(1);
   }
 
@@ -99,7 +99,7 @@ function runTauri(args, env = process.env) {
     env,
   });
   if (result.error) {
-    console.error(`[netcontrol] Failed to launch Tauri CLI: ${result.error.message}`);
+    console.error(`[ephemeter] Failed to launch Tauri CLI: ${result.error.message}`);
     process.exit(1);
   }
   process.exit(result.status ?? 1);
@@ -107,7 +107,7 @@ function runTauri(args, env = process.env) {
 
 /**
  * Entry point for `npm run tauri <subcommand>`.
- * Builds and stages `netcontrol-svc.exe` before `dev` and `build`, and supports
+ * Builds and stages `ephemeter-svc.exe` before `dev` and `build`, and supports
  * `--prepare-only` when invoked from Tauri's `beforeBuildCommand`.
  */
 function main() {
@@ -115,7 +115,7 @@ function main() {
   const subcommand = args[0];
 
   if (subcommand === "--prepare-only") {
-    if (process.env.NETCONTROL_SERVICE_PREPARED === "1") {
+    if (process.env.EPHEMETER_SERVICE_PREPARED === "1") {
       return;
     }
     const rest = args.slice(1);
@@ -132,7 +132,7 @@ function main() {
       release: isReleaseBuild(subcommand, rest),
       target: parseTargetTriple(rest),
     });
-    runTauri(args, { ...process.env, NETCONTROL_SERVICE_PREPARED: "1" });
+    runTauri(args, { ...process.env, EPHEMETER_SERVICE_PREPARED: "1" });
     return;
   }
 

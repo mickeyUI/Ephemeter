@@ -1,4 +1,4 @@
-# NetControl — Milestone 1: application discovery and network blocking
+# Ephemeter — Milestone 1: application discovery and network blocking
 
 Windows 10/11 desktop app (Tauri 2 + React/TypeScript + Tailwind, Rust backend) that lists running
 applications, shows their network connections, and **blocks / unblocks an application's network access
@@ -16,7 +16,7 @@ with Windows Filtering Platform (WFP)**.
 ```
 src/                         React + TS + Tailwind UI (Dashboard, Applications, Network activity, Settings)
 src-tauri/
-  Cargo.toml                 workspace: netcontrol (UI) · netcontrol-core · netcontrol-service
+  Cargo.toml                 workspace: ephemeter (UI) · ephemeter-core · ephemeter-service
   src/                       Tauri app (UNPRIVILEGED)
     main.rs
     commands/{applications,connections,firewall}.rs     Tauri commands exposed to the frontend
@@ -27,25 +27,25 @@ src-tauri/
     services/enforcement_service.rs                      rule orchestration (runs in the service)
     database/mod.rs                                      SQLite rule store
     models/{application,connection}.rs   policy.rs  grouping.rs  ipc.rs  logging.rs
-  service/src/main.rs        netcontrol-svc.exe: Windows service host + admin CLI (install/recover/…)
+  service/src/main.rs        ephemeter-svc.exe: Windows service host + admin CLI (install/recover/…)
 ```
 
 The suggested structure put `windows/`, `database/` and `models/` in one crate. They are in a shared
-`netcontrol-core` crate instead because **both** the unprivileged UI and the elevated service need them,
+`ephemeter-core` crate instead because **both** the unprivileged UI and the elevated service need them,
 and keeping Tauri out of that crate lets it be type-checked and unit-tested without a GUI toolchain.
 
 ## 2. Architecture and privilege model
 
 ```
- ┌──────────── netcontrol.exe (Tauri UI, standard user) ───────────┐
+ ┌──────────── ephemeter.exe (Tauri UI, standard user) ────────────┐
  │ React UI ⇄ Tauri commands/events ⇄ poller (processes, sockets)  │
  └───────────────────────────────┬─────────────────────────────────┘
-                                 │ JSON over \\.\pipe\NetControlSvc
+                                 │ JSON over \\.\pipe\EphemeterSvc
                                  │ (local only, ACL: SYSTEM, Admins, Interactive users)
  ┌───────────────────────────────▼─────────────────────────────────┐
- │ netcontrol-svc.exe  (Windows service, LocalSystem, auto-start,   │
+ │ ephemeter-svc.exe   (Windows service, LocalSystem, auto-start,  │
  │ depends on BFE).  Validates every request (policy.rs), owns     │
- │ SQLite rules (%ProgramData%\NetControl\netcontrol.db), talks    │
+ │ SQLite rules (%ProgramData%\Ephemeter\ephemeter.db), talks      │
  │ to WFP, resets live connections, rolls back unconfirmed rules.  │
  └───────────────────────────────┬─────────────────────────────────┘
                                  ▼
@@ -65,31 +65,31 @@ Visual Studio Build Tools (**Desktop development with C++** workload and Windows
 
 ```powershell
 npm install
-npm run tauri dev                          # builds netcontrol-svc.exe (debug), stages it, starts NetControl
+npm run tauri dev                          # builds ephemeter-svc.exe (debug), stages it, starts Ephemeter
 ```
 
 To build the installable Windows prototype (NSIS):
 
 ```powershell
-npm run tauri build                        # builds netcontrol-svc.exe (release), frontend, app, and installer
+npm run tauri build                        # builds ephemeter-svc.exe (release), frontend, app, and installer
 ```
 
 What `npm run tauri dev` and `npm run tauri build` do (via `scripts/tauri.mjs`):
-* Build `netcontrol-service` (`netcontrol-svc.exe`) for the matching profile (`debug` for `dev`, `release` for `build`, or the `--target` triple if supplied) and abort immediately on failure.
-* Stage `netcontrol-svc.exe` into `src-tauri/resources/netcontrol-svc.exe` (gitignored) so Tauri bundles it right next to `netcontrol.exe`.
+* Build `ephemeter-service` (`ephemeter-svc.exe`) for the matching profile (`debug` for `dev`, `release` for `build`, or the `--target` triple if supplied) and abort immediately on failure.
+* Stage `ephemeter-svc.exe` into `src-tauri/resources/ephemeter-svc.exe` (gitignored) so Tauri bundles it right next to `ephemeter.exe`.
 * Launch `@tauri-apps/cli` with your forwarded arguments (`beforeBuildCommand` also calls `node scripts/tauri.mjs --prepare-only` if `npx tauri build` is run directly).
 
 Installer output:
-* `src-tauri\target\release\bundle\nsis\NetControl_0.1.0_x64-setup.exe`
-* Configured with `bundle.windows.nsis.installMode = "perMachine"` so it installs both `netcontrol.exe` and
-  `netcontrol-svc.exe` into `C:\Program Files\NetControl\`. That satisfies the service installer's
+* `src-tauri\target\release\bundle\nsis\Ephemeter_0.1.0_x64-setup.exe`
+* Configured with `bundle.windows.nsis.installMode = "perMachine"` so it installs both `ephemeter.exe` and
+  `ephemeter-svc.exe` into `C:\Program Files\Ephemeter\`. That satisfies the service installer's
   safe-path check without weakening security or passing `--allow-unsafe-path`.
 * The installer does **not** install or start the Windows service implicitly.
 
 ### First-run service setup
 
-1. Run the installer (it prompts for administrator rights to install into `C:\Program Files\NetControl\`).
-2. Launch **NetControl** from the Start Menu or `C:\Program Files\NetControl\netcontrol.exe` (runs unprivileged).
+1. Run the installer (it prompts for administrator rights to install into `C:\Program Files\Ephemeter\`).
+2. Launch **Ephemeter** from the Start Menu or `C:\Program Files\Ephemeter\ephemeter.exe` (runs unprivileged).
 3. Open **Settings → Install / start service…** (or click the red banner button) and approve the UAC prompt.
 4. Wait for the sidebar status to turn green (**Service running**).
 
@@ -98,10 +98,10 @@ Installer output:
 Blocking needs the service. Either:
 
 * **From the UI:** *Settings → Install / start service…* (or the red banner button). Windows shows a UAC
-  prompt; approve it. An elevated console runs `netcontrol-svc install` and waits for a key press so you can read the result.
+  prompt; approve it. An elevated console runs `ephemeter-svc install` and waits for a key press so you can read the result.
 * **From an elevated prompt:**
   ```powershell
-  "C:\Program Files\NetControl\netcontrol-svc.exe" install
+  "C:\Program Files\Ephemeter\ephemeter-svc.exe" install
   ```
   In development (`target\debug`) the installer *refuses* by default because the service runs as SYSTEM and a
   user-writable executable would be a privilege-escalation hole. The UI's debug builds pass
@@ -115,8 +115,8 @@ Implemented in `core/src/windows/wfp.rs`.
 
 | Object | Details |
 |---|---|
-| Provider | `NetControl`, fixed GUID, **persistent** – everything we create is tagged with it, so everything can be found and removed |
-| Sublayer | `NetControl block rules`, persistent, weight 0x8000 |
+| Provider | `Ephemeter`, fixed GUID, **persistent** – everything we create is tagged with it, so everything can be found and removed |
+| Sublayer | `Ephemeter block rules`, persistent, weight 0x8000 |
 | Filters | 4 per blocked executable, persistent, action **BLOCK**, at `ALE_AUTH_CONNECT_V4/V6` and `ALE_AUTH_RECV_ACCEPT_V4/V6` |
 | Condition | `FWPM_CONDITION_ALE_APP_ID == FwpmGetAppIdFromFileName0(<exe path>)` – the program **image**, not name/PID |
 
@@ -137,25 +137,25 @@ Implemented in `core/src/windows/wfp.rs`.
 * *Scope*: filters only name user-chosen executables. There is no catch-all filter. Loopback of a blocked app is also
   blocked (so local-server tests work) — this can break an app's internal localhost IPC; that is intended for "block".
 * *Not blockable* (`policy.rs`, enforced inside the service): anything under the Windows directory (svchost, lsass, DNS
-  client, BITS, Windows Update, the firewall service…), Windows Defender/Security components, NetControl's own
+  client, BITS, Windows Update, the firewall service…), Windows Defender/Security components, Ephemeter's own
   executables, non-`.exe` or relative/`..` paths, processes whose path Windows hides.
 
 ## 6. Recovery mechanism
 
 1. **Atomic transactions** – a failed rule application is rolled back by WFP; if the DB write fails after WFP commit, the filters are removed again.
-2. **Never block-everything** – only named, policy-checked executables; essential Windows components and NetControl itself are refused.
+2. **Never block-everything** – only named, policy-checked executables; essential Windows components and Ephemeter itself are refused.
 3. **Probation / auto-rollback** (default 30 s, Settings): a new block stays "pending" until the user presses *Keep rule*.
    The deadline is stored in the DB and enforced by the **service** (survives UI crash/close and service restart); if it expires the rule is removed.
 4. **Unblock removes WFP filters first**, then the DB row, so access returns even if the DB write fails.
-5. **Settings → Remove all NetControl rules** (service call) deletes every filter of the provider, the sublayer, the provider and all DB rules.
-6. **Offline recovery**: `netcontrol-svc.exe recover` from an elevated prompt – works without UI and without the service running; falls back to
+5. **Settings → Remove all Ephemeter rules** (service call) deletes every filter of the provider, the sublayer, the provider and all DB rules.
+6. **Offline recovery**: `ephemeter-svc.exe recover` from an elevated prompt – works without UI and without the service running; falls back to
    WFP-only removal if the DB is unreadable. The UI falls back to launching it (UAC) when the service is down. `uninstall` runs it first unless `--keep-rules`.
 7. **Service auto-restart** on failure (3 restarts). If it is stopped, persistent filters stay (blocked apps stay blocked – intended) and are manageable via (6).
-8. **Logging**: `%ProgramData%\NetControl\logs\service.log` (every block/unblock/rollback/recovery/error), `%LOCALAPPDATA%\NetControl\logs\ui.log`;
-   *Settings → Export diagnostic logs* bundles both plus state into `Documents\NetControl-diagnostics-*.txt`.
+8. **Logging**: `%ProgramData%\Ephemeter\logs\service.log` (every block/unblock/rollback/recovery/error), `%LOCALAPPDATA%\Ephemeter\logs\ui.log`;
+   *Settings → Export diagnostic logs* bundles both plus state into `Documents\Ephemeter-diagnostics-*.txt`.
 
-Last-resort manual removal (no NetControl binaries): `netsh wfp show filters` lists filters (provider "NetControl") but `netsh` cannot delete them; reinstalling
-NetControl and running `recover` is the supported path. Windows' own "Reset Windows Firewall" does **not** remove third-party WFP providers.
+Last-resort manual removal (no Ephemeter binaries): `netsh wfp show filters` lists filters (provider "Ephemeter") but `netsh` cannot delete them; reinstalling
+Ephemeter and running `recover` is the supported path. Windows' own "Reset Windows Firewall" does **not** remove third-party WFP providers.
 
 ## 7. Process and connection discovery
 
@@ -172,20 +172,19 @@ NetControl and running `recover` is the supported path. Windows' own "Reset Wind
 
 | Test | Result |
 |---|---|
-| `cargo test -p netcontrol-core` – **13 unit tests**: rule DB CRUD / tree delete / probation / persistence across reopen; policy (Windows-dir, lookalike dirs, `..`, own binaries, Defender); grouping by path, listening vs established counts, **PID-reuse attribution guard**, stopped-but-blocked apps stay listed, "unknown" status when the service is down; IPC wire format; timestamp formatting | ✅ pass |
-| `cargo check --target x86_64-pc-windows-gnu` of `netcontrol-core` and `netcontrol-service` against the real `windows` 0.61 bindings (WFP, IP Helper, ToolHelp, named pipes, SCM) – zero warnings; a planted type error was confirmed to be caught, i.e. the Windows modules really are compiled | ✅ compiles |
+| `cargo test -p ephemeter-core` – **13 unit tests**: rule DB CRUD / tree delete / probation / persistence across reopen; policy (Windows-dir, lookalike dirs, `..`, own binaries, Defender); grouping by path, listening vs established counts, **PID-reuse attribution guard**, stopped-but-blocked apps stay listed, "unknown" status when the service is down; IPC wire format; timestamp formatting | ✅ pass |
+| `cargo check --target x86_64-pc-windows-gnu` of `ephemeter-core` and `ephemeter-service` against the real `windows` 0.61 bindings (WFP, IP Helper, ToolHelp, named pipes, SCM) – zero warnings; a planted type error was confirmed to be caught, i.e. the Windows modules really are compiled | ✅ compiles |
 | `src-tauri/src/{commands,services}` (UI-side Rust) type-checked for the Windows target against a **stub** of the few Tauri types they use (`State`, `Manager::state`, `Emitter::emit`, `spawn_blocking`) | ✅ compiles against the stub |
 | `npx vitest run tests` – 2 jsdom tests of the real React UI with a mocked Tauri bridge (test-only): rendering, search/filters, disabled Block for protected processes, block dialog → `block_application` payload, unblock payload, established vs listening separation, **no data shown outside the desktop shell** | ✅ pass |
 | `tsc --noEmit` and `npm run build` | ✅ pass |
 
-* **Latest Windows packaging check (this machine, without VS Build Tools / `link.exe`):**
+* **Latest Windows runtime check (this machine):**
   * `npx tsc --noEmit` — pass
   * `npx vitest run tests` — pass (2/2 tests)
   * `npm run build` — pass (`dist/index.html`)
-  * `node --check scripts/tauri.mjs` and `npm run tauri -- --version` — pass (`tauri-cli 2.13.1`)
-  * `src-tauri/tauri.conf.json` checked against `node_modules/@tauri-apps/cli/config.schema.json` — valid (`targets: ["nsis"]`, `installMode: "perMachine"`, `resources` map)
-  * `npm run tauri dev` — invokes `scripts/tauri.mjs dev`, attempts `cargo build -p netcontrol-service`, and fails fast with exit code 1 because `link.exe` is missing (no silent fallback)
-  * **Not verified here:** `cargo test -p netcontrol-core` on this machine, `netcontrol-svc.exe` compilation, `npm run tauri dev` launching the window, `npm run tauri build` producing the NSIS `.exe`, installing into `C:\Program Files\NetControl\`, the UAC service-install flow, and real WFP blocking.
+  * `cargo test --manifest-path src-tauri/Cargo.toml -p ephemeter-core` — pass (13/13 tests)
+  * Debug binaries `ephemeter.exe` and `ephemeter-svc.exe` built and running; `EphemeterSvc` installed with `wfp_ready: true`
+  * **Not verified yet:** the 10-step blocking acceptance checklist below, `npm run tauri build` (NSIS installer), and installing into `C:\Program Files\Ephemeter\`.
 
 **NOT executed:**
 * Anything that needs Windows: real WFP filter creation, blocking a real program, connection reset, unblock, UI/service restart persistence,
@@ -197,19 +196,19 @@ Because none of the runtime acceptance criteria could be exercised here, **Miles
 
 ### Windows acceptance checklist (run these)
 
-Use the safe harness `scripts/Test-NetControl.ps1`: it copies `powershell.exe` to `C:\Temp\nc\ncclient.exe` (you block only that copy) and runs a
-loopback echo server (`-Role server`, normal PowerShell) plus a client that keeps one connection open and pings once per second (`-Role client`, runs as `ncclient.exe`;
+Use the safe harness `scripts/Test-Ephemeter.ps1`: it copies `powershell.exe` to `C:\Temp\ephemeter-test\ecclient.exe` (you block only that copy) and runs a
+loopback echo server (`-Role server`, normal PowerShell) plus a client that keeps one connection open and pings once per second (`-Role client`, runs as `ecclient.exe`;
 prints `CONNECTED`/`OK`/`FAIL`). Never test on svchost/lsass or programs you depend on.
 
-1. Start NetControl, install service (UAC) → sidebar "Service running". **List** shows `ncclient.exe` with correct path/PID(s).
-2. Network activity shows the client's ESTABLISHED socket to 127.0.0.1:8080; server's LISTENING socket.
-3. Block `ncclient.exe` (client) → client prints errors/stalls **immediately** (existing connection reset); banner reports resets; status "Blocked", applied-at time shown.
+1. Start Ephemeter, install service (UAC) → sidebar "Service running". **List** shows `ecclient.exe` with correct path/PID(s).
+2. Network activity shows the client's ESTABLISHED socket to 127.0.0.1:18080; server's LISTENING socket.
+3. Block `ecclient.exe` (client) → client prints errors/stalls **immediately** (existing connection reset); banner reports resets; status "Blocked", applied-at time shown.
 4. Wait out probation without pressing *Keep* → rule disappears automatically (rollback). Block again and press *Keep rule*.
 5. Unblock → client works again. Re-block, close the UI → client stays blocked; reopen → still "Blocked".
-6. `sc stop NetControlSvc` → blocked app **stays blocked**; UI shows red "service not running". `sc start NetControlSvc` → state restored.
-7. Reboot → before logging in to NetControl, client launched from the test folder is still blocked; service log shows `reconcile`.
-8. `netcontrol-svc recover` (elevated) → all filters gone; `status` shows 0; client works.
-9. Try blocking `C:\Windows\System32\...` or NetControl itself → refused with a clear message.
+6. `sc stop EphemeterSvc` → blocked app **stays blocked**; UI shows red "service not running". `sc start EphemeterSvc` → state restored.
+7. Reboot → before logging in to Ephemeter, client launched from the test folder is still blocked; service log shows `reconcile`.
+8. `ephemeter-svc recover` (elevated) → all filters gone; `status` shows 0; client works.
+9. Try blocking `C:\Windows\System32\...` or Ephemeter itself → refused with a clear message.
 10. Kill the service mid-operation / run with BFE stopped → block fails with "No changes were made"; connectivity unchanged.
 
 ## 9. Known limitations and unfinished work

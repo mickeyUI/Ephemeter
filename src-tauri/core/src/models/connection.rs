@@ -26,7 +26,7 @@ pub enum ConnectionKind {
 
 /// One row of the OS TCP/UDP owner-PID tables.
 ///
-/// NOTE: these tables contain no byte counters. NetControl Milestone 1
+/// NOTE: these tables contain no byte counters. Ephemeter Milestone 1
 /// deliberately does not show data usage.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Connection {

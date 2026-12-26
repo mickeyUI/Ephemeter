@@ -1,25 +1,25 @@
-//! netcontrol-svc: the elevated half of NetControl.
+//! ephemeter-svc: the elevated half of Ephemeter.
 //!
 //! Runs as a Windows service (LocalSystem, auto-start, depends on BFE) and owns
 //! every privileged operation: WFP filters, the rule database, resetting
 //! existing connections. The UI never runs elevated; it talks to this service
 //! over a local named pipe. Because the persistent WFP filters live in the
 //! Base Filtering Engine, blocks stay in force even if this service or the UI
-//! is stopped or crashes - and `netcontrol-svc recover` removes them again.
+//! is stopped or crashes - and `ephemeter-svc recover` removes them again.
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("netcontrol-svc only runs on Windows.");
+    eprintln!("ephemeter-svc only runs on Windows.");
     std::process::exit(1);
 }
 
 #[cfg(windows)]
 mod app {
-    use netcontrol_core::ipc::{self, SERVICE_NAME};
-    use netcontrol_core::logging;
-    use netcontrol_core::services::enforcement_service::Enforcement;
-    use netcontrol_core::windows::elevation::is_elevated;
-    use netcontrol_core::{nc_error, nc_info, nc_warn};
+    use ephemeter_core::ipc::{self, SERVICE_NAME};
+    use ephemeter_core::logging;
+    use ephemeter_core::services::enforcement_service::Enforcement;
+    use ephemeter_core::windows::elevation::is_elevated;
+    use ephemeter_core::{nc_error, nc_info, nc_warn};
     use std::ffi::OsString;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -33,19 +33,19 @@ mod app {
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
     use windows_service::{define_windows_service, service_dispatcher};
 
-    const USAGE: &str = "netcontrol-svc - NetControl enforcement service
+    const USAGE: &str = "ephemeter-svc - Ephemeter enforcement service
 
 USAGE (run from an elevated prompt):
-  netcontrol-svc install [--allow-unsafe-path]   install + start the Windows service
-  netcontrol-svc uninstall [--keep-rules]        stop + remove the service (removes all rules unless --keep-rules)
-  netcontrol-svc recover                         EMERGENCY: remove every NetControl filter and rule
-  netcontrol-svc status                          show service/WFP state
-  netcontrol-svc run                             run in the foreground (debugging)
+  ephemeter-svc install [--allow-unsafe-path]   install + start the Windows service
+  ephemeter-svc uninstall [--keep-rules]        stop + remove the service (removes all rules unless --keep-rules)
+  ephemeter-svc recover                         EMERGENCY: remove every Ephemeter filter and rule
+  ephemeter-svc status                          show service/WFP state
+  ephemeter-svc run                             run in the foreground (debugging)
 ";
 
     fn data_paths() -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = logging::program_data_dir();
-        (dir.join("netcontrol.db"), dir.join("logs").join("service.log"))
+        (dir.join("ephemeter.db"), dir.join("logs").join("service.log"))
     }
 
     fn init_logging() -> std::path::PathBuf {
@@ -128,12 +128,12 @@ USAGE (run from an elevated prompt):
             _ => ServiceControlHandlerResult::NotImplemented,
         })?;
         report(&handle, ServiceState::StartPending, ServiceControlAccept::empty());
-        nc_info!("NetControl service starting (v{})", env!("CARGO_PKG_VERSION"));
+        nc_info!("Ephemeter service starting (v{})", env!("CARGO_PKG_VERSION"));
         report(&handle, ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN);
 
         worker(stop.clone());
 
-        nc_info!("NetControl service stopping (WFP filters stay in place by design; use `recover` to remove)");
+        nc_info!("Ephemeter service stopping (WFP filters stay in place by design; use `recover` to remove)");
         report(&handle, ServiceState::Stopped, ServiceControlAccept::empty());
         Ok(())
     }
@@ -150,6 +150,8 @@ USAGE (run from an elevated prompt):
         };
         // Re-create persistent policy from the database (boot / restart path).
         enf.reconcile();
+        // Start ETW network traffic accounting inside the elevated service.
+        enf.start_traffic_monitor();
 
         let server_stop = stop.clone();
         let handler_enf = enf.clone();
@@ -161,17 +163,23 @@ USAGE (run from an elevated prompt):
         });
 
         let mut last_tick = std::time::Instant::now();
+        let mut last_flush = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(300));
             if last_tick.elapsed() >= Duration::from_secs(2) {
                 enf.rollback_expired();
                 last_tick = std::time::Instant::now();
             }
+            if last_flush.elapsed() >= Duration::from_secs(10) {
+                enf.flush_traffic();
+                last_flush = std::time::Instant::now();
+            }
             if server.is_finished() {
                 break;
             }
         }
         stop.store(true, Ordering::SeqCst);
+        enf.stop_traffic_monitor();
         // wake the blocking ConnectNamedPipe so the server thread can exit
         let _ = std::fs::OpenOptions::new().read(true).write(true).open(ipc::PIPE_NAME);
         let _ = server.join();
@@ -191,11 +199,11 @@ USAGE (run from an elevated prompt):
     // ---------------------------------------------------------------- CLI commands
 
     fn is_user_writable_location(exe: &std::path::Path) -> bool {
-        let p = netcontrol_core::policy::normalize(&exe.to_string_lossy());
+        let p = ephemeter_core::policy::normalize(&exe.to_string_lossy());
         let safe_roots: Vec<String> = ["ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "SystemRoot"]
             .iter()
             .filter_map(|k| std::env::var(k).ok())
-            .map(|v| netcontrol_core::policy::normalize(&v))
+            .map(|v| ephemeter_core::policy::normalize(&v))
             .collect();
         !safe_roots.iter().any(|r| p.starts_with(&format!("{r}\\")))
     }
@@ -212,7 +220,7 @@ USAGE (run from an elevated prompt):
         if is_user_writable_location(&exe) {
             if !allow_unsafe {
                 eprintln!(
-                    "REFUSING TO INSTALL: {} is outside Program Files.\nThe service runs as LocalSystem; if a normal user can modify this file they could replace it and gain SYSTEM rights.\nCopy netcontrol-svc.exe (and netcontrol.exe) to e.g. C:\\Program Files\\NetControl\\ and install from there.\nFor development only you can pass --allow-unsafe-path.",
+                    "REFUSING TO INSTALL: {} is outside Program Files.\nThe service runs as LocalSystem; if a normal user can modify this file they could replace it and gain SYSTEM rights.\nCopy ephemeter-svc.exe (and ephemeter.exe) to e.g. C:\\Program Files\\Ephemeter\\ and install from there.\nFor development only you can pass --allow-unsafe-path.",
                     exe.display()
                 );
                 return 2;
@@ -224,7 +232,7 @@ USAGE (run from an elevated prompt):
             let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
             let info = ServiceInfo {
                 name: OsString::from(SERVICE_NAME),
-                display_name: OsString::from("NetControl Enforcement Service"),
+                display_name: OsString::from("Ephemeter Enforcement Service"),
                 service_type: ServiceType::OWN_PROCESS,
                 start_type: ServiceStartType::AutoStart,
                 error_control: ServiceErrorControl::Normal,
@@ -242,7 +250,7 @@ USAGE (run from an elevated prompt):
                 }
                 Err(_) => manager.create_service(&info, access)?,
             };
-            service.set_description("Applies and maintains NetControl per-application network block rules (Windows Filtering Platform).")?;
+            service.set_description("Applies and maintains Ephemeter per-application network block rules (Windows Filtering Platform).")?;
             service.update_failure_actions(ServiceFailureActions {
                 reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(86_400)),
                 reboot_msg: None,
@@ -260,7 +268,7 @@ USAGE (run from an elevated prompt):
         match result {
             Ok(()) => {
                 nc_info!("service installed and started from {}", exe.display());
-                println!("NetControl service installed and started ({}).", exe.display());
+                println!("Ephemeter service installed and started ({}).", exe.display());
                 0
             }
             Err(e) => {
@@ -274,7 +282,7 @@ USAGE (run from an elevated prompt):
     fn uninstall(keep_rules: bool) -> i32 {
         init_logging();
         if !keep_rules {
-            println!("Removing all NetControl rules first (use --keep-rules to skip)...");
+            println!("Removing all Ephemeter rules first (use --keep-rules to skip)...");
             if recover() != 0 {
                 eprintln!("Rule removal failed; aborting uninstall so rules stay manageable.");
                 return 1;
@@ -317,9 +325,9 @@ USAGE (run from an elevated prompt):
             Err(e) => {
                 // Even if the DB is unreadable we can still wipe WFP objects.
                 eprintln!("Warning: {e}\nFalling back to removing WFP objects only.");
-                return match netcontrol_core::windows::wfp::Engine::open().and_then(|e| e.remove_everything()) {
+                return match ephemeter_core::windows::wfp::Engine::open().and_then(|e| e.remove_everything()) {
                     Ok(n) => {
-                        println!("Removed {n} NetControl filter(s). The rule database was not touched.");
+                        println!("Removed {n} Ephemeter filter(s). The rule database was not touched.");
                         0
                     }
                     Err(e) => {
@@ -331,7 +339,7 @@ USAGE (run from an elevated prompt):
         };
         match enf.recover_all() {
             Ok(n) => {
-                println!("Recovery complete: removed {n} NetControl filter(s) and all stored rules. Normal network access is restored.");
+                println!("Recovery complete: removed {n} Ephemeter filter(s) and all stored rules. Normal network access is restored.");
                 0
             }
             Err(e) => {

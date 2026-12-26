@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BlockResult, Connection, ProcessEvents, Settings, Snapshot } from "./types";
+import type { BlockResult, Connection, ProcessEvents, Settings, Snapshot, TrafficSummary } from "./types";
 
-/** True only inside the NetControl desktop shell. In a plain browser there is
+/** True only inside the Ephemeter desktop shell. In a plain browser there is
  *  no Rust backend, so NO data is shown - nothing is simulated. */
 export const isDesktop = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -20,6 +20,7 @@ export const api = {
   installService: () => invoke<string>("install_service"),
   recoverNow: () => invoke<string>("recover_now"),
   exportLogs: () => invoke<string>("export_logs"),
+  getTrafficSummary: (days = 7) => invoke<TrafficSummary>("get_traffic_summary", { days }),
 };
 
 export function onSnapshot(cb: (s: Snapshot) => void): Promise<UnlistenFn> {

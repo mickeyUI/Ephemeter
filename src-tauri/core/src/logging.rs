@@ -15,20 +15,20 @@ struct Sink {
 static SINK: OnceLock<Mutex<Sink>> = OnceLock::new();
 const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-/// `%ProgramData%\NetControl` - owned by the service (DB + service log).
+/// `%ProgramData%\Ephemeter` - owned by the service (DB + service log).
 pub fn program_data_dir() -> PathBuf {
     let base = std::env::var_os("ProgramData")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir());
-    base.join("NetControl")
+    base.join("Ephemeter")
 }
 
-/// `%LOCALAPPDATA%\NetControl` - per-user UI data (log + settings).
+/// `%LOCALAPPDATA%\Ephemeter` - per-user UI data (log + settings).
 pub fn local_app_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir());
-    base.join("NetControl")
+    base.join("Ephemeter")
 }
 
 pub fn init(component: &'static str, dir: &Path, file_name: &str) -> PathBuf {

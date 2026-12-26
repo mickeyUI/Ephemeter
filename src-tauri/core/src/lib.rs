@@ -1,4 +1,4 @@
-//! NetControl core: everything that is not UI.
+//! Ephemeter core: everything that is not UI.
 //!
 //! * `windows::*`  - native Windows APIs (processes, IP Helper, WFP, elevation)
 //! * `services::enforcement_service` - the rule orchestration run by the elevated service

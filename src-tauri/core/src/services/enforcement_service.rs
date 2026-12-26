@@ -1,5 +1,5 @@
 //! Enforcement orchestration, run inside the elevated service (and by the
-//! `netcontrol-svc recover` CLI). Order of operations is chosen so that every
+//! `ephemeter-svc recover` CLI). Order of operations is chosen so that every
 //! failure leaves the machine in the *less restrictive* state:
 //!
 //!  block:   validate -> WFP transaction (atomic) -> DB write (on failure: undo WFP)
@@ -12,8 +12,9 @@
 use crate::database::RuleDb;
 use crate::ipc::{BlockResult, Request, Response, ServiceStatus};
 use crate::logging::now_secs;
-use crate::models::Rule;
+use crate::models::{Rule, TrafficSummary};
 use crate::policy::{self, normalize};
+use crate::windows::traffic::{self, TrafficCollector};
 use crate::windows::wfp::{self, Engine};
 use crate::windows::{elevation, networking};
 use crate::{nc_error, nc_info, nc_warn};
@@ -29,6 +30,7 @@ pub struct Enforcement {
     db_path: PathBuf,
     log_path: PathBuf,
     own_paths: Vec<String>,
+    traffic: Mutex<Option<TrafficCollector>>,
 }
 
 fn own_paths() -> Vec<String> {
@@ -36,7 +38,7 @@ fn own_paths() -> Vec<String> {
     if let Ok(exe) = std::env::current_exe() {
         v.push(exe.to_string_lossy().to_string());
         if let Some(dir) = exe.parent() {
-            for n in ["netcontrol.exe", "netcontrol-svc.exe"] {
+            for n in ["ephemeter.exe", "ephemeter-svc.exe"] {
                 v.push(dir.join(n).to_string_lossy().to_string());
             }
         }
@@ -45,9 +47,82 @@ fn own_paths() -> Vec<String> {
 }
 
 impl Enforcement {
+    /// Open the rule/accounting database and initialize enforcement state.
     pub fn new(db_path: &Path, log_path: &Path) -> Result<Self, String> {
         let db = RuleDb::open(db_path).map_err(|e| format!("cannot open rule database {}: {e}", db_path.display()))?;
-        Ok(Self { db: Mutex::new(db), db_path: db_path.into(), log_path: log_path.into(), own_paths: own_paths() })
+        Ok(Self {
+            db: Mutex::new(db),
+            db_path: db_path.into(),
+            log_path: log_path.into(),
+            own_paths: own_paths(),
+            traffic: Mutex::new(None),
+        })
+    }
+
+    /// Start the ETW network traffic collector inside the elevated service.
+    pub fn start_traffic_monitor(&self) {
+        let mut slot = self.traffic.lock().unwrap_or_else(|p| p.into_inner());
+        if slot.is_some() {
+            return;
+        }
+        *slot = Some(TrafficCollector::start());
+    }
+
+    /// Flush buffered ETW traffic deltas into SQLite `traffic_usage`.
+    pub fn flush_traffic(&self) {
+        let deltas = {
+            let slot = self.traffic.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.as_ref() {
+                Some(t) => t.drain_deltas(),
+                None => return,
+            }
+        };
+        if deltas.is_empty() {
+            return;
+        }
+        if let Err(e) = self.db().add_traffic_deltas(&deltas) {
+            nc_error!("failed to persist traffic usage: {e}");
+        }
+    }
+
+    /// Flush remaining deltas and stop the ETW traffic collector cleanly.
+    pub fn stop_traffic_monitor(&self) {
+        self.flush_traffic();
+        let mut slot = self.traffic.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(mut collector) = slot.take() {
+            collector.stop();
+        }
+    }
+
+    /// Flush live traffic deltas and return aggregated usage for the last `days` days plus today (UTC).
+    pub fn traffic_summary(&self, days: u32) -> Result<TrafficSummary, String> {
+        self.flush_traffic();
+        let (active, error) = {
+            let slot = self.traffic.lock().unwrap_or_else(|p| p.into_inner());
+            match slot.as_ref() {
+                Some(t) => t.status(),
+                None => (false, Some("Traffic monitor is not running in this service instance.".into())),
+            }
+        };
+        let now = now_secs();
+        let today_start = now - (now % 86_400);
+        let span_days = days.clamp(1, 365) as i64;
+        let since = today_start - (span_days - 1) * 86_400;
+
+        let db = self.db();
+        let apps = db.query_app_traffic(since, today_start).map_err(|e| format!("database error: {e}"))?;
+        let hourly_today = db.query_hourly_traffic(today_start).map_err(|e| format!("database error: {e}"))?;
+        let total_rx_today = apps.iter().map(|a| a.rx_today).sum();
+        let total_tx_today = apps.iter().map(|a| a.tx_today).sum();
+        Ok(TrafficSummary {
+            active,
+            error,
+            method: traffic::METHOD_LABEL.into(),
+            total_rx_today,
+            total_tx_today,
+            apps,
+            hourly_today,
+        })
     }
 
     fn db(&self) -> std::sync::MutexGuard<'_, RuleDb> {
@@ -66,6 +141,7 @@ impl Enforcement {
             Request::Confirm { path } => self.confirm(&path).map(Response::ok),
             Request::RecoverAll => self.recover_all().map(Response::ok),
             Request::ReadLog { max_lines } => Ok(Response::ok(crate::logging::tail(&self.log_path, max_lines.min(5000)))),
+            Request::TrafficSummary { days } => self.traffic_summary(days).map(Response::ok),
         };
         r.unwrap_or_else(|e| {
             nc_error!("request failed: {e}");
@@ -206,7 +282,7 @@ impl Enforcement {
 
     pub fn unblock(&self, path: &str) -> Result<Vec<String>, String> {
         let rule = self.db().get(path).map_err(|e| e.to_string())?;
-        let rule = rule.ok_or_else(|| "There is no NetControl rule for this application.".to_string())?;
+        let rule = rule.ok_or_else(|| "There is no Ephemeter rule for this application.".to_string())?;
         if let Some(parent) = &rule.parent_path {
             return Err(format!("This executable is blocked as a child of '{parent}'. Unblock the parent application instead."));
         }
@@ -237,9 +313,9 @@ impl Enforcement {
         Ok(())
     }
 
-    /// Remove every NetControl WFP object and every stored rule.
+    /// Remove every Ephemeter WFP object and every stored rule.
     pub fn recover_all(&self) -> Result<u32, String> {
-        nc_warn!("RECOVERY: removing all NetControl filters and rules");
+        nc_warn!("RECOVERY: removing all Ephemeter filters and rules");
         let engine = Engine::open()?;
         let removed = engine.remove_everything().map_err(|e| format!("recovery failed: {e}"))?;
         let cleared = self.db().clear_all().map_err(|e| format!("filters removed, but clearing the database failed: {e}"))?;

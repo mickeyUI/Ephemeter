@@ -1,11 +1,11 @@
-//! Safety policy: decides which executables NetControl will refuse to block.
+//! Safety policy: decides which executables Ephemeter will refuse to block.
 //!
 //! Rationale: a per-application block can only cut off the applications it
 //! names, so the way to "disconnect the whole computer" is to block something
-//! the OS (or NetControl itself) needs to function. We therefore refuse:
+//! the OS (or Ephemeter itself) needs to function. We therefore refuse:
 //!   * anything inside the Windows directory (svchost.exe, lsass.exe, DNS
 //!     client host, BITS, Windows Update, the firewall service, ...)
-//!   * NetControl's own executables (UI + service) - needed for recovery
+//!   * Ephemeter's own executables (UI + service) - needed for recovery
 //!   * Windows Defender / Security components
 //!   * non-absolute paths, non-.exe files, and path traversal.
 //!
@@ -38,8 +38,8 @@ fn file_name(norm: &str) -> &str {
 }
 
 pub const PROTECTED_FILE_NAMES: &[&str] = &[
-    "netcontrol.exe",
-    "netcontrol-svc.exe",
+    "ephemeter.exe",
+    "ephemeter-svc.exe",
     "svchost.exe",
     "lsass.exe",
     "services.exe",
@@ -54,7 +54,7 @@ pub const PROTECTED_FILE_NAMES: &[&str] = &[
     "nissrv.exe",
 ];
 
-/// `own_paths`: absolute paths of NetControl binaries (normalized or not).
+/// `own_paths`: absolute paths of Ephemeter binaries (normalized or not).
 pub fn check_blockable(path: &str, own_paths: &[String]) -> Result<(), String> {
     check_blockable_with(path, own_paths, &windows_dir())
 }
@@ -77,11 +77,11 @@ pub fn check_blockable_with(path: &str, own_paths: &[String], windir: &str) -> R
         return Err("Programs inside the Windows directory are protected: blocking them can break DNS, DHCP, Windows Update or the firewall itself.".into());
     }
     if own_paths.iter().any(|p| normalize(p) == n) {
-        return Err("NetControl's own executables cannot be blocked (they are required for recovery).".into());
+        return Err("Ephemeter's own executables cannot be blocked (they are required for recovery).".into());
     }
     let name = file_name(&n);
     if PROTECTED_FILE_NAMES.contains(&name) {
-        return Err(format!("'{}' is a protected system/NetControl component and cannot be blocked.", name));
+        return Err(format!("'{}' is a protected system/Ephemeter component and cannot be blocked.", name));
     }
     if n.contains("\\windows defender\\") || n.contains("\\windows security\\") {
         return Err("Windows Security components are protected and cannot be blocked.".into());
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn rejects_own_and_defender() {
-        assert!(check_blockable_with("D:\\apps\\NetControl\\netcontrol-svc.exe", &[], W).is_err());
+        assert!(check_blockable_with("D:\\apps\\Ephemeter\\ephemeter-svc.exe", &[], W).is_err());
         assert!(check_blockable_with("D:\\x\\renamed.exe", &["d:\\x\\Renamed.exe".into()], W).is_err());
         assert!(check_blockable_with("C:\\Program Files\\Windows Defender\\foo.exe", &[], W).is_err());
     }
