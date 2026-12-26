@@ -14,8 +14,8 @@ use crate::database::RuleDb;
 use crate::ipc::{BlockResult, Request, Response, ServiceStatus};
 use crate::logging::now_secs;
 use crate::models::{
-    AllocationStatus, BudgetOverview, BudgetPeriod, DomainAction, LimitAction, PolicyConfig,
-    PolicyState, Rule, TrafficSummary,
+    AllocationStatus, BudgetOverview, BudgetPeriod, DomainAction, LimitAction, OperatingMode,
+    PolicyConfig, PolicyState, Rule, TrafficSummary,
 };
 use crate::policy::{self, normalize};
 use crate::windows::traffic::{self, TrafficCollector};
@@ -276,12 +276,18 @@ impl Enforcement {
         Ok(PolicyState {
             config,
             domain_rules,
-            domain_note: "Domain rules are stored and evaluated by the central policy engine. Full inline HTTPS/DoH/QUIC domain enforcement cannot be guaranteed without a local DNS proxy or TLS interception.".into(),
+            domain_note: "Global domain blocks resolve via DNS and install WFP IP block filters (refreshed automatically). Per-app domain rules are evaluated by the policy engine; encrypted DNS (DoH), CDNs, and QUIC/ECH limit 100% visibility without a local proxy.".into(),
         })
     }
 
-    /// Persist a new central policy configuration and return the updated policy state.
+    /// Persist a new central policy configuration, apply WFP kill switch state, and return the updated policy state.
     pub fn set_policy_config(&self, config: PolicyConfig) -> Result<PolicyState, String> {
+        let prev_kill = self.db().load_policy_config().map(|c| c.kill_switch).unwrap_or(false);
+        if config.kill_switch != prev_kill {
+            let engine = Engine::open()?;
+            engine.set_kill_switch(config.kill_switch, &self.own_paths)?;
+            nc_warn!("GLOBAL KILL SWITCH set to {}", config.kill_switch);
+        }
         self.db()
             .save_policy_config(&config, now_secs())
             .map_err(|e| format!("database error: {e}"))?;
@@ -294,6 +300,42 @@ impl Enforcement {
             config.foreground.monitoring_only
         );
         self.policy_state()
+    }
+
+    /// Resolve active global domain-block rules via DNS and synchronize WFP IP block filters.
+    pub fn sync_domain_blocks(&self) {
+        use std::net::ToSocketAddrs;
+        let now = now_secs();
+        let rules = match self.db().list_domain_rules() {
+            Ok(r) => r,
+            Err(e) => {
+                nc_error!("sync_domain_blocks: cannot read rules: {e}");
+                return;
+            }
+        };
+        let mut entries = Vec::new();
+        for r in rules {
+            if r.action != DomainAction::Block || r.app_key.is_some() {
+                continue;
+            }
+            if r.expires_at.map(|e| e <= now).unwrap_or(false) {
+                continue;
+            }
+            let target = format!("{}:443", r.domain);
+            let ips: Vec<std::net::IpAddr> = target
+                .to_socket_addrs()
+                .map(|iter| iter.map(|sa| sa.ip()).collect())
+                .unwrap_or_default();
+            if !ips.is_empty() {
+                entries.push((r.domain, ips));
+            }
+        }
+        if let Ok(engine) = Engine::open() {
+            match engine.sync_domain_blocks(&entries) {
+                Ok(n) => nc_info!("domain WFP sync complete: {n} IP filter(s) from {} active domain(s)", entries.len()),
+                Err(e) => nc_warn!("domain WFP sync failed: {e}"),
+            }
+        }
     }
 
     /// Add a global or per-application domain rule (with optional expiry duration in minutes).
@@ -316,6 +358,7 @@ impl Enforcement {
             .add_domain_rule(app_key.as_deref(), &clean, action, expires_at, now)
             .map_err(|e| format!("database error: {e}"))?;
         nc_info!("domain rule added: {} {:?} (app={:?})", clean, action, app_key);
+        self.sync_domain_blocks();
         self.policy_state()
     }
 
@@ -324,12 +367,39 @@ impl Enforcement {
         self.db()
             .delete_domain_rule(id)
             .map_err(|e| format!("database error: {e}"))?;
+        self.sync_domain_blocks();
         self.policy_state()
     }
 
-    /// Evaluate active budget thresholds and per-application allocations, recording alerts
-    /// and blocking non-system applications whose allocations are exceeded with a block action.
+    /// Evaluate active budget thresholds, Auto mode spike thresholds, and per-application
+    /// allocations, recording alerts and blocking non-system applications whose allocations
+    /// are exceeded with a block action.
     pub fn enforce_budgets(&self) {
+        let now = now_secs();
+        // Check Auto mode hourly traffic spike threshold.
+        if let Ok(cfg) = self.db().load_policy_config() {
+            if cfg.mode == OperatingMode::Auto && cfg.auto_alert_mb_per_hour > 0 {
+                let threshold_bytes = cfg.auto_alert_mb_per_hour.saturating_mul(1024 * 1024);
+                let hour_start = now - 3600;
+                if let Ok((rx, tx)) = self.db().query_total_traffic_since(hour_start) {
+                    let total = rx.saturating_add(tx);
+                    if total >= threshold_bytes {
+                        let _ = self.db().record_alert_once(
+                            "auto_mode_spike",
+                            "warning",
+                            None,
+                            &format!(
+                                "Auto mode alert: total usage in the last hour ({:.1} MB) exceeded your {} MB/h threshold.",
+                                total as f64 / (1024.0 * 1024.0),
+                                cfg.auto_alert_mb_per_hour
+                            ),
+                            hour_start,
+                            now,
+                        );
+                    }
+                }
+            }
+        }
         let overview = match self.budget_overview() {
             Ok(o) => o,
             Err(e) => {
@@ -340,7 +410,6 @@ impl Enforcement {
         let Some(budget) = overview.budget else {
             return;
         };
-        let now = now_secs();
         let period_start = budgets::period_start_for(now, budget.period);
 
         if overview.exceeded {
@@ -656,6 +725,13 @@ impl Enforcement {
                 Err(e) => nc_error!("reconcile: could not apply rule for {} ({e}); rule kept but NOT enforced", r.path),
             }
         }
+        // Re-apply persisted kill switch and active global domain IP blocks.
+        if let Ok(cfg) = self.db().load_policy_config() {
+            if let Err(e) = engine.set_kill_switch(cfg.kill_switch, &self.own_paths) {
+                nc_error!("reconcile: could not sync kill switch: {e}");
+            }
+        }
+        self.sync_domain_blocks();
         nc_info!("reconcile: done ({} rule(s))", rules.len());
     }
 

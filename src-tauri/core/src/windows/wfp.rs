@@ -33,6 +33,8 @@ use windows::Win32::System::Rpc::RPC_C_AUTHN_WINNT;
 pub const PROVIDER_KEY: GUID = GUID::from_u128(0x4e43_5f50_524f_5649_4445_5231_0000_0001);
 pub const SUBLAYER_KEY: GUID = GUID::from_u128(0x4e43_5f53_5542_4c41_5945_5231_0000_0001);
 const NAME_PREFIX: &str = "Ephemeter block: ";
+const KILL_SWITCH_PREFIX: &str = "Ephemeter killswitch: ";
+const DOMAIN_PREFIX: &str = "Ephemeter domain: ";
 
 const E_ALREADY_EXISTS: u32 = 0x8032_0009;
 const E_FILTER_NOT_FOUND: u32 = 0x8032_0003;
@@ -87,6 +89,7 @@ impl Drop for Engine {
 pub struct FilterInfo {
     pub key: GUID,
     pub path: String,
+    pub raw_name: String,
     pub layer: GUID,
 }
 
@@ -237,9 +240,9 @@ impl Engine {
                 for i in 0..n as usize {
                     let f = &**entries.add(i);
                     if !f.providerKey.is_null() && *f.providerKey == PROVIDER_KEY {
-                        let name = pwstr_to_string(f.displayData.name);
-                        let path = name.strip_prefix(NAME_PREFIX).unwrap_or(&name).to_string();
-                        out.push(FilterInfo { key: f.filterKey, path, layer: f.layerKey });
+                        let raw_name = pwstr_to_string(f.displayData.name);
+                        let path = raw_name.strip_prefix(NAME_PREFIX).unwrap_or(&raw_name).to_string();
+                        out.push(FilterInfo { key: f.filterKey, path, raw_name, layer: f.layerKey });
                     }
                 }
                 let mut p = entries as *mut core::ffi::c_void;
@@ -300,6 +303,170 @@ impl Engine {
         })
     }
 
+    /// Atomically enable or disable the global kill switch inside the Ephemeter sublayer.
+    /// When enabled, permits `allow_exe_paths` (Ephemeter itself) at high weight and blocks
+    /// all other ALE connect/accept traffic at lower weight.
+    pub fn set_kill_switch(&self, enabled: bool, allow_exe_paths: &[String]) -> Result<(), String> {
+        self.transaction(|e| {
+            e.ensure_base()?;
+            for f in e.list_filters()? {
+                if f.raw_name.starts_with(KILL_SWITCH_PREFIX) {
+                    e.delete_filter_tx(&f.key)?;
+                }
+            }
+            if !enabled {
+                return Ok(());
+            }
+
+            // High-weight permits for Ephemeter's own binaries so UI/service stay manageable.
+            for exe in allow_exe_paths {
+                if !std::path::Path::new(exe).is_file() {
+                    continue;
+                }
+                let wpath = wide(exe);
+                let mut blob: *mut FWP_BYTE_BLOB = std::ptr::null_mut();
+                let rc = unsafe { FwpmGetAppIdFromFileName0(PCWSTR(wpath.as_ptr()), &mut blob) };
+                if rc != 0 {
+                    continue;
+                }
+                let permit_res = (|| {
+                    let display = wide(&format!("{KILL_SWITCH_PREFIX}permit {exe}"));
+                    for (layer_name, layer) in layers() {
+                        let desc = wide(&format!("Ephemeter kill switch permit ({layer_name})"));
+                        let mut provider_key = PROVIDER_KEY;
+                        let mut weight_val: u64 = 0xF000;
+                        let mut cond = FWPM_FILTER_CONDITION0::default();
+                        cond.fieldKey = FWPM_CONDITION_ALE_APP_ID;
+                        cond.matchType = FWP_MATCH_EQUAL;
+                        cond.conditionValue.r#type = FWP_BYTE_BLOB_TYPE;
+                        cond.conditionValue.Anonymous.byteBlob = blob;
+
+                        let mut f = FWPM_FILTER0::default();
+                        f.filterKey = GUID::new().map_err(|err| format!("GUID generation failed: {err}"))?;
+                        f.displayData.name = PWSTR(display.as_ptr() as *mut u16);
+                        f.displayData.description = PWSTR(desc.as_ptr() as *mut u16);
+                        f.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                        f.providerKey = &mut provider_key;
+                        f.layerKey = layer;
+                        f.subLayerKey = SUBLAYER_KEY;
+                        f.weight.r#type = FWP_UINT64;
+                        f.weight.Anonymous.uint64 = &mut weight_val;
+                        f.numFilterConditions = 1;
+                        f.filterCondition = &mut cond;
+                        f.action.r#type = FWP_ACTION_PERMIT;
+                        let rc = unsafe { FwpmFilterAdd0(e.0, &f, None, None) };
+                        if rc != 0 {
+                            return Err(format!("FwpmFilterAdd0(killswitch permit {layer_name}) failed: {}", describe(rc)));
+                        }
+                    }
+                    Ok(())
+                })();
+                unsafe {
+                    let mut p = blob as *mut core::ffi::c_void;
+                    FwpmFreeMemory0(&mut p);
+                }
+                permit_res?;
+            }
+
+            // Catch-all block filters at lower weight across all 4 ALE layers.
+            let display = wide(&format!("{KILL_SWITCH_PREFIX}block all"));
+            for (layer_name, layer) in layers() {
+                let desc = wide(&format!("Ephemeter global kill switch ({layer_name})"));
+                let mut provider_key = PROVIDER_KEY;
+                let mut weight_val: u64 = 0x1000;
+                let mut f = FWPM_FILTER0::default();
+                f.filterKey = GUID::new().map_err(|err| format!("GUID generation failed: {err}"))?;
+                f.displayData.name = PWSTR(display.as_ptr() as *mut u16);
+                f.displayData.description = PWSTR(desc.as_ptr() as *mut u16);
+                f.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                f.providerKey = &mut provider_key;
+                f.layerKey = layer;
+                f.subLayerKey = SUBLAYER_KEY;
+                f.weight.r#type = FWP_UINT64;
+                f.weight.Anonymous.uint64 = &mut weight_val;
+                f.action.r#type = FWP_ACTION_BLOCK;
+                let rc = unsafe { FwpmFilterAdd0(e.0, &f, None, None) };
+                if rc != 0 {
+                    return Err(format!("FwpmFilterAdd0(killswitch block {layer_name}) failed: {}", describe(rc)));
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Atomically replace all domain IP block filters with the resolved addresses in `entries`.
+    pub fn sync_domain_blocks(&self, entries: &[(String, Vec<std::net::IpAddr>)]) -> Result<usize, String> {
+        self.transaction(|e| {
+            e.ensure_base()?;
+            for f in e.list_filters()? {
+                if f.raw_name.starts_with(DOMAIN_PREFIX) {
+                    e.delete_filter_tx(&f.key)?;
+                }
+            }
+            let mut added = 0usize;
+            for (domain, ips) in entries {
+                let display = wide(&format!("{DOMAIN_PREFIX}{domain}"));
+                let desc = wide("Ephemeter DNS-resolved domain block filter");
+                for ip in ips {
+                    match ip {
+                        std::net::IpAddr::V4(v4) => {
+                            let mut provider_key = PROVIDER_KEY;
+                            let mut cond = FWPM_FILTER_CONDITION0::default();
+                            cond.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+                            cond.matchType = FWP_MATCH_EQUAL;
+                            cond.conditionValue.r#type = FWP_UINT32;
+                            cond.conditionValue.Anonymous.uint32 = u32::from(*v4);
+
+                            let mut f = FWPM_FILTER0::default();
+                            f.filterKey = GUID::new().map_err(|err| format!("GUID generation failed: {err}"))?;
+                            f.displayData.name = PWSTR(display.as_ptr() as *mut u16);
+                            f.displayData.description = PWSTR(desc.as_ptr() as *mut u16);
+                            f.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                            f.providerKey = &mut provider_key;
+                            f.layerKey = FWPM_LAYER_ALE_AUTH_CONNECT_V4;
+                            f.subLayerKey = SUBLAYER_KEY;
+                            f.weight.r#type = FWP_EMPTY;
+                            f.numFilterConditions = 1;
+                            f.filterCondition = &mut cond;
+                            f.action.r#type = FWP_ACTION_BLOCK;
+                            let rc = unsafe { FwpmFilterAdd0(e.0, &f, None, None) };
+                            if rc == 0 {
+                                added += 1;
+                            }
+                        }
+                        std::net::IpAddr::V6(v6) => {
+                            let mut provider_key = PROVIDER_KEY;
+                            let mut addr = FWP_BYTE_ARRAY16 { byteArray16: v6.octets() };
+                            let mut cond = FWPM_FILTER_CONDITION0::default();
+                            cond.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+                            cond.matchType = FWP_MATCH_EQUAL;
+                            cond.conditionValue.r#type = FWP_BYTE_ARRAY16_TYPE;
+                            cond.conditionValue.Anonymous.byteArray16 = &mut addr;
+
+                            let mut f = FWPM_FILTER0::default();
+                            f.filterKey = GUID::new().map_err(|err| format!("GUID generation failed: {err}"))?;
+                            f.displayData.name = PWSTR(display.as_ptr() as *mut u16);
+                            f.displayData.description = PWSTR(desc.as_ptr() as *mut u16);
+                            f.flags = FWPM_FILTER_FLAG_PERSISTENT;
+                            f.providerKey = &mut provider_key;
+                            f.layerKey = FWPM_LAYER_ALE_AUTH_CONNECT_V6;
+                            f.subLayerKey = SUBLAYER_KEY;
+                            f.weight.r#type = FWP_EMPTY;
+                            f.numFilterConditions = 1;
+                            f.filterCondition = &mut cond;
+                            f.action.r#type = FWP_ACTION_BLOCK;
+                            let rc = unsafe { FwpmFilterAdd0(e.0, &f, None, None) };
+                            if rc == 0 {
+                                added += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(added)
+        })
+    }
+
     /// Recovery: delete every filter owned by Ephemeter, then the sublayer and
     /// the provider. Safe to run repeatedly and when nothing exists.
     pub fn remove_everything(&self) -> Result<u32, String> {
@@ -322,11 +489,14 @@ impl Engine {
     }
 }
 
-/// Number of Ephemeter filters per normalized executable path.
+/// Number of Ephemeter per-application block filters per normalized executable path.
+/// Ignores kill-switch and domain IP filters so `reconcile()` never treats them as orphans.
 pub fn count_by_path(filters: &[FilterInfo]) -> std::collections::HashMap<String, u32> {
     let mut m = std::collections::HashMap::new();
     for f in filters {
-        *m.entry(normalize(&f.path)).or_insert(0) += 1;
+        if f.raw_name.starts_with(NAME_PREFIX) {
+            *m.entry(normalize(&f.path)).or_insert(0) += 1;
+        }
     }
     m
 }
