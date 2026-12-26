@@ -4,8 +4,8 @@
 //! migrations so existing databases upgrade safely without data loss.
 
 use crate::models::{
-    AppAllocation, AppTraffic, BudgetPeriod, DataBudget, LimitAction, Rule, TrafficBucket,
-    UsageAlert,
+    AppAllocation, AppTraffic, BudgetPeriod, DataBudget, DomainAction, DomainRule, LimitAction,
+    PolicyConfig, Rule, TrafficBucket, UsageAlert,
 };
 use crate::policy::normalize;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -639,6 +639,105 @@ impl RuleDb {
             params![id, now],
         )
     }
+
+    /// Load the persisted `PolicyConfig` JSON from `policy_configs`, falling back to defaults.
+    pub fn load_policy_config(&self) -> rusqlite::Result<PolicyConfig> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT value_json FROM policy_configs WHERE key = 'policy_config'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw
+            .and_then(|s| serde_json::from_str::<PolicyConfig>(&s).ok())
+            .unwrap_or_default())
+    }
+
+    /// Persist `PolicyConfig` JSON (and mirror `operating_mode`) inside `policy_configs`.
+    pub fn save_policy_config(&mut self, cfg: &PolicyConfig, now: i64) -> rusqlite::Result<()> {
+        let json = serde_json::to_string(cfg).unwrap_or_else(|_| "{}".into());
+        let mode_json = serde_json::to_string(&cfg.mode).unwrap_or_else(|_| "\"controlled\"".into());
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO policy_configs (key, value_json, updated_at)
+             VALUES ('policy_config', ?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![json, now],
+        )?;
+        tx.execute(
+            "INSERT INTO policy_configs (key, value_json, updated_at)
+             VALUES ('operating_mode', ?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![mode_json, now],
+        )?;
+        tx.commit()
+    }
+
+    /// List all persisted domain rules ordered newest-first.
+    pub fn list_domain_rules(&self) -> rusqlite::Result<Vec<DomainRule>> {
+        let mut st = self.conn.prepare(
+            "SELECT id, app_key, domain, action, expires_at, created_at
+             FROM domain_rules
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let rows = st.query_map([], |r| {
+            let action: String = r.get(3)?;
+            Ok(DomainRule {
+                id: r.get(0)?,
+                app_key: r.get(1)?,
+                domain: r.get(2)?,
+                action: DomainAction::from_db(&action),
+                expires_at: r.get(4)?,
+                created_at: r.get(5)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Insert a global or per-application domain rule, ensuring the parent `applications`
+    /// row exists when `app_key` is specified to satisfy the foreign key constraint.
+    pub fn add_domain_rule(
+        &mut self,
+        app_key: Option<&str>,
+        domain: &str,
+        action: DomainAction,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> rusqlite::Result<DomainRule> {
+        let norm_domain = crate::policies::normalize_domain(domain);
+        let norm_app = app_key.map(normalize).filter(|s| !s.is_empty());
+        let tx = self.conn.transaction()?;
+        if let Some(ref k) = norm_app {
+            let name = k.rsplit(['\\', '/']).next().unwrap_or(k);
+            tx.execute(
+                "INSERT OR IGNORE INTO applications (key, exe_path, display_name, first_seen, last_seen, is_installed)
+                 VALUES (?1, ?2, ?3, ?4, ?4, 0)",
+                params![k, app_key.unwrap_or(k), name, now],
+            )?;
+        }
+        tx.execute(
+            "INSERT INTO domain_rules (app_key, domain, action, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![norm_app, norm_domain, action.as_str(), expires_at, now],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(DomainRule {
+            id,
+            app_key: norm_app,
+            domain: norm_domain,
+            action,
+            expires_at,
+            created_at: now,
+        })
+    }
+
+    /// Delete a domain rule by its primary key id.
+    pub fn delete_domain_rule(&self, id: i64) -> rusqlite::Result<usize> {
+        self.conn.execute("DELETE FROM domain_rules WHERE id = ?1", params![id])
+    }
 }
 
 #[cfg(test)]
@@ -769,6 +868,35 @@ mod tests {
         assert!(db.list_allocations(b.id).unwrap().is_empty());
         db.clear_active_budget().unwrap();
         assert!(db.get_active_budget().unwrap().is_none());
+    }
+
+    #[test]
+    fn policy_config_and_domain_rules_roundtrip() {
+        let mut db = RuleDb::open_in_memory().unwrap();
+        let def = db.load_policy_config().unwrap();
+        assert_eq!(def.mode, crate::models::OperatingMode::Controlled);
+
+        let mut updated = def.clone();
+        updated.mode = crate::models::OperatingMode::UltimateLockdown;
+        updated.default_deny = true;
+        updated.foreground.enabled = true;
+        updated.foreground.exempt_apps = vec!["C:\\Music.exe".into()];
+        db.save_policy_config(&updated, 1000).unwrap();
+
+        let loaded = db.load_policy_config().unwrap();
+        assert_eq!(loaded, updated);
+
+        let global_r = db
+            .add_domain_rule(None, "Example.COM.", DomainAction::Block, None, 1000)
+            .unwrap();
+        assert_eq!(global_r.domain, "example.com");
+        let app_r = db
+            .add_domain_rule(Some("C:\\Apps\\Chat.exe"), "api.example.com", DomainAction::Allow, Some(5000), 1001)
+            .unwrap();
+        assert_eq!(app_r.app_key.as_deref(), Some("c:\\apps\\chat.exe"));
+        assert_eq!(db.list_domain_rules().unwrap().len(), 2);
+        db.delete_domain_rule(global_r.id).unwrap();
+        assert_eq!(db.list_domain_rules().unwrap().len(), 1);
     }
 
     #[test]

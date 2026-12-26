@@ -5,7 +5,11 @@ import type {
   BudgetOverview,
   BudgetPeriod,
   Connection,
+  DomainAction,
+  ForegroundApp,
   LimitAction,
+  PolicyConfig,
+  PolicyState,
   ProcessEvents,
   Settings,
   Snapshot,
@@ -39,6 +43,12 @@ export const api = {
     invoke<BudgetOverview>("set_app_allocation", { appKey, limitBytes, warnThresholdPct, limitAction }),
   deleteAppAllocation: (appKey: string) => invoke<BudgetOverview>("delete_app_allocation", { appKey }),
   ackAlert: (id: number) => invoke<BudgetOverview>("ack_alert", { id }),
+  getPolicyState: () => invoke<PolicyState>("get_policy_state"),
+  setPolicyConfig: (config: PolicyConfig) => invoke<PolicyState>("set_policy_config", { config }),
+  addDomainRule: (appKey: string | null, domain: string, action: DomainAction, durationMins: number | null) =>
+    invoke<PolicyState>("add_domain_rule", { appKey, domain, action, durationMins }),
+  deleteDomainRule: (id: number) => invoke<PolicyState>("delete_domain_rule", { id }),
+  getForegroundApp: () => invoke<ForegroundApp>("get_foreground_app"),
 };
 
 export function onSnapshot(cb: (s: Snapshot) => void): Promise<UnlistenFn> {

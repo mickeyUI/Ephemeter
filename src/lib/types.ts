@@ -217,3 +217,43 @@ export interface BudgetOverview {
   allocations: AllocationStatus[];
   alerts: UsageAlert[];
 }
+
+export type OperatingMode = "ultimate_lockdown" | "controlled" | "auto" | "custom";
+export type DomainAction = "allow" | "block";
+
+export interface DomainRule {
+  id: number;
+  app_key: string | null;
+  domain: string;
+  action: DomainAction;
+  expires_at: number | null;
+  created_at: number;
+}
+
+export interface ForegroundPolicy {
+  enabled: boolean;
+  monitoring_only: boolean;
+  grace_secs: number;
+  exempt_apps: string[];
+}
+
+export interface PolicyConfig {
+  mode: OperatingMode;
+  kill_switch: boolean;
+  default_deny: boolean;
+  auto_alert_mb_per_hour: number;
+  foreground: ForegroundPolicy;
+}
+
+export interface PolicyState {
+  config: PolicyConfig;
+  domain_rules: DomainRule[];
+  domain_note: string;
+}
+
+export interface ForegroundApp {
+  pid: number | null;
+  exe_path: string | null;
+  app_key: string | null;
+  window_title: string | null;
+}

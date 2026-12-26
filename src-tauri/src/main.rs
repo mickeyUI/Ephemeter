@@ -36,6 +36,11 @@ fn main() {
             commands::budget::set_app_allocation,
             commands::budget::delete_app_allocation,
             commands::budget::ack_alert,
+            commands::policy::get_policy_state,
+            commands::policy::set_policy_config,
+            commands::policy::add_domain_rule,
+            commands::policy::delete_domain_rule,
+            commands::policy::get_foreground_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ephemeter");

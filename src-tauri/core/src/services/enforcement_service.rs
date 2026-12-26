@@ -14,7 +14,8 @@ use crate::database::RuleDb;
 use crate::ipc::{BlockResult, Request, Response, ServiceStatus};
 use crate::logging::now_secs;
 use crate::models::{
-    AllocationStatus, BudgetOverview, BudgetPeriod, LimitAction, Rule, TrafficSummary,
+    AllocationStatus, BudgetOverview, BudgetPeriod, DomainAction, LimitAction, PolicyConfig,
+    PolicyState, Rule, TrafficSummary,
 };
 use crate::policy::{self, normalize};
 use crate::windows::traffic::{self, TrafficCollector};
@@ -267,6 +268,65 @@ impl Enforcement {
         self.budget_overview()
     }
 
+    /// Return the current persisted policy configuration, domain rules, and honest capability notes.
+    pub fn policy_state(&self) -> Result<PolicyState, String> {
+        let db = self.db();
+        let config = db.load_policy_config().map_err(|e| format!("database error: {e}"))?;
+        let domain_rules = db.list_domain_rules().map_err(|e| format!("database error: {e}"))?;
+        Ok(PolicyState {
+            config,
+            domain_rules,
+            domain_note: "Domain rules are stored and evaluated by the central policy engine. Full inline HTTPS/DoH/QUIC domain enforcement cannot be guaranteed without a local DNS proxy or TLS interception.".into(),
+        })
+    }
+
+    /// Persist a new central policy configuration and return the updated policy state.
+    pub fn set_policy_config(&self, config: PolicyConfig) -> Result<PolicyState, String> {
+        self.db()
+            .save_policy_config(&config, now_secs())
+            .map_err(|e| format!("database error: {e}"))?;
+        nc_info!(
+            "policy updated: mode={:?} kill_switch={} default_deny={} fg_enabled={} fg_monitor_only={}",
+            config.mode,
+            config.kill_switch,
+            config.default_deny,
+            config.foreground.enabled,
+            config.foreground.monitoring_only
+        );
+        self.policy_state()
+    }
+
+    /// Add a global or per-application domain rule (with optional expiry duration in minutes).
+    pub fn add_domain_rule(
+        &self,
+        app_key: Option<String>,
+        domain: String,
+        action: DomainAction,
+        duration_mins: Option<u32>,
+    ) -> Result<PolicyState, String> {
+        let clean = crate::policies::normalize_domain(&domain);
+        if clean.is_empty() || !clean.contains('.') {
+            return Err("Enter a valid domain name (e.g. example.com).".into());
+        }
+        let now = now_secs();
+        let expires_at = duration_mins
+            .filter(|m| *m > 0)
+            .map(|m| now + (m as i64) * 60);
+        self.db()
+            .add_domain_rule(app_key.as_deref(), &clean, action, expires_at, now)
+            .map_err(|e| format!("database error: {e}"))?;
+        nc_info!("domain rule added: {} {:?} (app={:?})", clean, action, app_key);
+        self.policy_state()
+    }
+
+    /// Delete a domain rule by id and return the updated policy state.
+    pub fn delete_domain_rule(&self, id: i64) -> Result<PolicyState, String> {
+        self.db()
+            .delete_domain_rule(id)
+            .map_err(|e| format!("database error: {e}"))?;
+        self.policy_state()
+    }
+
     /// Evaluate active budget thresholds and per-application allocations, recording alerts
     /// and blocking non-system applications whose allocations are exceeded with a block action.
     pub fn enforce_budgets(&self) {
@@ -364,6 +424,12 @@ impl Enforcement {
             }
             Request::DeleteAppAllocation { app_key } => self.delete_app_allocation(&app_key).map(Response::ok),
             Request::AckAlert { id } => self.ack_alert(id).map(Response::ok),
+            Request::PolicyState => self.policy_state().map(Response::ok),
+            Request::SetPolicyConfig { config } => self.set_policy_config(config).map(Response::ok),
+            Request::AddDomainRule { app_key, domain, action, duration_mins } => {
+                self.add_domain_rule(app_key, domain, action, duration_mins).map(Response::ok)
+            }
+            Request::DeleteDomainRule { id } => self.delete_domain_rule(id).map(Response::ok),
         };
         r.unwrap_or_else(|e| {
             nc_error!("request failed: {e}");

@@ -1,7 +1,7 @@
 //! UI <-> enforcement-service protocol: one JSON request line, one JSON
 //! response line, over the local-only named pipe `\\.\pipe\EphemeterSvc`.
 
-use crate::models::{BudgetPeriod, LimitAction, Rule};
+use crate::models::{BudgetPeriod, DomainAction, LimitAction, PolicyConfig, Rule};
 use serde::{Deserialize, Serialize};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\EphemeterSvc";
@@ -56,6 +56,20 @@ pub enum Request {
     DeleteAppAllocation { app_key: String },
     /// Acknowledge a usage alert.
     AckAlert { id: i64 },
+    /// Return the persisted central policy configuration and domain rules.
+    PolicyState,
+    /// Save the central policy configuration (mode, kill switch, default-deny, foreground).
+    SetPolicyConfig { config: PolicyConfig },
+    /// Add a global or per-application domain rule.
+    AddDomainRule {
+        app_key: Option<String>,
+        domain: String,
+        action: DomainAction,
+        #[serde(default)]
+        duration_mins: Option<u32>,
+    },
+    /// Delete a domain rule by id.
+    DeleteDomainRule { id: i64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

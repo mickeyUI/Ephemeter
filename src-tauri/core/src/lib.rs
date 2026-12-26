@@ -13,6 +13,7 @@ pub mod grouping;
 pub mod ipc;
 pub mod logging;
 pub mod models;
+pub mod policies;
 pub mod policy;
 pub mod services;
 
