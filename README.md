@@ -1,6 +1,21 @@
 # Ephemeter — Windows Network & Data Management
 
+![Rust](https://img.shields.io/badge/Rust-Tauri_2-000000?logo=rust&logoColor=white)
+![React](https://img.shields.io/badge/React-TypeScript-61DAFB?logo=react&logoColor=black)
+![Platform](https://img.shields.io/badge/Platform-Windows_10%2F11-0078D6?logo=windows&logoColor=white)
+![WFP](https://img.shields.io/badge/Firewall-Windows_Filtering_Platform-4B5563)
+
 Windows 10/11 desktop app (Tauri 2 + React/TypeScript + Tailwind dark-first UI, Rust backend, SQLite) that lets you control which applications can access the internet, pause all traffic with a kill switch, block domains, track per-application data usage via Windows ETW, set budgets/allocations with rolling-average predictions, and configure operating modes.
+
+## Contents
+
+1. [Features Implemented](#features-implemented)
+2. [Architecture](#architecture)
+3. [Build & Run](#build--run)
+4. [Safety & Recovery](#safety--recovery)
+5. [Safe Blocking Test Harness](#safe-blocking-test-harness)
+6. [Verification Status](#verification-status)
+7. [Honest Limitations](#honest-limitations)
 
 ## Features Implemented
 
