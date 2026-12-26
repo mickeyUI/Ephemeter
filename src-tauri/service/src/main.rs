@@ -242,7 +242,7 @@ USAGE (run from an elevated prompt):
                 account_name: None, // LocalSystem
                 account_password: None,
             };
-            let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::QUERY_STATUS;
+            let access = ServiceAccess::CHANGE_CONFIG | ServiceAccess::START | ServiceAccess::STOP | ServiceAccess::QUERY_STATUS;
             let service = match manager.open_service(SERVICE_NAME, access) {
                 Ok(s) => {
                     s.change_config(&info)?;
@@ -260,6 +260,17 @@ USAGE (run from an elevated prompt):
                     3
                 ]),
             })?;
+            // Restart the service if an older instance is already running so the newly
+            // built binary is actually loaded instead of keeping the old IPC server alive.
+            if service.query_status()?.current_state == ServiceState::Running {
+                let _ = service.stop();
+                for _ in 0..50 {
+                    std::thread::sleep(Duration::from_millis(200));
+                    if service.query_status()?.current_state == ServiceState::Stopped {
+                        break;
+                    }
+                }
+            }
             if service.query_status()?.current_state != ServiceState::Running {
                 service.start::<OsString>(&[])?;
             }
