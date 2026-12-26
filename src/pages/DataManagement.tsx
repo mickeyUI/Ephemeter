@@ -147,10 +147,10 @@ export function DataManagement() {
     <div className="space-y-4">
       <PageHeader
         title="Data Management"
-        subtitle="Measured per-application traffic, global data budgets, allocations, and rolling-average usage predictions."
+        subtitle="Track how much data your PC uses, set budgets, limit individual apps, and see how long your allowance should last."
         right={
           <div className="flex items-center gap-2">
-            {data?.active ? <Badge tone="green">ETW active</Badge> : <Badge tone="amber">ETW inactive</Badge>}
+            {data?.active ? <Badge tone="green">Tracking active</Badge> : <Badge tone="amber">Tracking paused</Badge>}
             <select
               className="rounded-md border border-zinc-700 bg-zinc-900 px-2 py-1.5 text-xs text-zinc-200"
               value={days}
@@ -198,19 +198,19 @@ export function DataManagement() {
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Downloaded today (UTC)</div>
+          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Downloaded today</div>
           <div className="mt-1 text-2xl font-semibold text-zinc-100">{data ? fmtBytes(data.total_rx_today) : "–"}</div>
-          <div className="mt-1 text-xs text-zinc-500">Measured inbound payload</div>
+          <div className="mt-1 text-xs text-zinc-500">Data received (UTC day)</div>
         </Card>
         <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Uploaded today (UTC)</div>
+          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Uploaded today</div>
           <div className="mt-1 text-2xl font-semibold text-zinc-100">{data ? fmtBytes(data.total_tx_today) : "–"}</div>
-          <div className="mt-1 text-xs text-zinc-500">Measured outbound payload</div>
+          <div className="mt-1 text-xs text-zinc-500">Data sent (UTC day)</div>
         </Card>
         <Card className="p-4">
-          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Total today (UTC)</div>
+          <div className="text-xs font-medium uppercase tracking-wide text-zinc-400">Total used today</div>
           <div className="mt-1 text-2xl font-semibold text-zinc-100">{data ? fmtBytes(totalToday) : "–"}</div>
-          <div className="mt-1 text-xs text-zinc-500">{data?.method ?? "Awaiting service"}</div>
+          <div className="mt-1 text-xs text-zinc-500">Measured directly by Windows</div>
         </Card>
       </div>
 
@@ -285,16 +285,16 @@ export function DataManagement() {
               />
             </label>
             <label className="text-xs text-zinc-400">
-              Limit action
+              When limit is reached
               <select
                 value={action}
                 onChange={(e) => setAction(e.target.value as LimitAction)}
                 className="mt-1 w-full rounded-md border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-sm text-zinc-100"
               >
-                <option value="notify">Notify only</option>
-                <option value="throttle">Throttle (notify fallback)</option>
-                <option value="block">Block app</option>
-                <option value="block_period">Block until next period</option>
+                <option value="notify">Warn me only</option>
+                <option value="throttle">Warn me (speed limit soon)</option>
+                <option value="block">Block the app</option>
+                <option value="block_period">Block until budget resets</option>
               </select>
             </label>
           </div>
@@ -312,26 +312,26 @@ export function DataManagement() {
 
         <Card className="p-5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-zinc-100">Usage prediction</h2>
-            <Badge tone={pred?.sufficient_data ? "blue" : "slate"}>{pred?.sufficient_data ? "Rolling avg" : "Insufficient data"}</Badge>
+            <h2 className="text-sm font-semibold text-zinc-100">How long it should last</h2>
+            <Badge tone={pred?.sufficient_data ? "blue" : "slate"}>{pred?.sufficient_data ? "Estimate" : "Learning"}</Badge>
           </div>
           <dl className="mt-3 space-y-2 text-xs">
             <div className="flex justify-between">
-              <dt className="text-zinc-500">Avg hourly</dt>
+              <dt className="text-zinc-500">Average per hour</dt>
               <dd className="font-mono text-zinc-200">{pred?.sufficient_data ? fmtBytes(pred.avg_hourly_bytes) : "—"}</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-zinc-500">Avg daily</dt>
+              <dt className="text-zinc-500">Average per day</dt>
               <dd className="font-mono text-zinc-200">{pred?.sufficient_data ? fmtBytes(pred.avg_daily_bytes) : "—"}</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-zinc-500">Est. days remaining</dt>
+              <dt className="text-zinc-500">Estimated days left</dt>
               <dd className="font-mono text-zinc-200">
-                {pred?.estimated_days_remaining != null ? `${pred.estimated_days_remaining.toFixed(1)} d` : "—"}
+                {pred?.estimated_days_remaining != null ? `${pred.estimated_days_remaining.toFixed(1)} days` : "—"}
               </dd>
             </div>
             <div className="flex justify-between gap-2">
-              <dt className="text-zinc-500">Est. exhaustion</dt>
+              <dt className="text-zinc-500">May run out around</dt>
               <dd className="text-right font-mono text-zinc-200">
                 {pred?.estimated_exhaustion_at ? fmtUnix(pred.estimated_exhaustion_at) : "—"}
               </dd>

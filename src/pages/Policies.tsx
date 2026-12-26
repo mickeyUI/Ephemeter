@@ -130,11 +130,11 @@ export function Policies() {
     <div className="space-y-4">
       <PageHeader
         title="Policies"
-        subtitle="Central policy engine configuration: operating modes, domain rules, and foreground-only tracking."
+        subtitle="Choose how Ephemeter handles internet access, websites, and background apps."
         right={
           cfg && (
             <Badge tone={cfg.kill_switch ? "red" : "green"}>
-              {cfg.kill_switch ? "Kill switch intent ON" : `Mode: ${cfg.mode.replace("_", " ")}`}
+              {cfg.kill_switch ? "Internet paused" : `Mode: ${cfg.mode.replace("_", " ")}`}
             </Badge>
           )
         }
@@ -176,9 +176,9 @@ export function Policies() {
           <h2 className="text-sm font-semibold text-zinc-100">Global controls</h2>
           <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
             <span>
-              Global internet kill switch (policy flag)
+              Pause all internet access (Kill switch)
               <span className="block text-xs text-zinc-500">
-                Marks global policy as blocked in the central engine. Use Settings → Remove all Ephemeter rules for emergency recovery.
+                Stops all apps from connecting while keeping Ephemeter reachable so you can turn it back on anytime.
               </span>
             </span>
             <input
@@ -190,8 +190,8 @@ export function Policies() {
           </label>
           <label className="flex items-center justify-between gap-4 text-sm text-zinc-200">
             <span>
-              Default-deny policy
-              <span className="block text-xs text-zinc-500">Block applications that are not explicitly allowed when evaluated by the policy engine.</span>
+              Only allow approved apps
+              <span className="block text-xs text-zinc-500">When enabled, apps you have not explicitly allowed are treated as blocked by policy.</span>
             </span>
             <input
               type="checkbox"
@@ -220,8 +220,8 @@ export function Policies() {
         <Card className="p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-zinc-100">Foreground-only network access</h2>
-              <p className="text-xs text-zinc-500">Live active window detection runs in the UI session (Session-0 services cannot read desktop focus).</p>
+              <h2 className="text-sm font-semibold text-zinc-100">Active-window only access</h2>
+              <p className="text-xs text-zinc-500">Tracks the app you are currently using so background apps can be limited later.</p>
             </div>
             <Badge tone={cfg.foreground.enabled ? (cfg.foreground.monitoring_only ? "blue" : "amber") : "slate"}>
               {cfg.foreground.enabled ? (cfg.foreground.monitoring_only ? "Monitoring only" : "Enforcing") : "Disabled"}

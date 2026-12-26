@@ -85,7 +85,7 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
     <div>
       <PageHeader
         title="Dashboard"
-        subtitle="Global network status, operating mode, measured consumption, and enforcement overview."
+        subtitle="A quick look at your internet status, today’s data usage, and what is allowed to connect."
         right={
           <div className="flex items-center gap-2">
             {policy && (
@@ -105,20 +105,20 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat
-          label="Data consumed today"
+          label="Data used today"
           value={traffic ? fmtBytes(totalToday) : "–"}
-          hint={traffic ? `↓ ${fmtBytes(traffic.total_rx_today)} · ↑ ${fmtBytes(traffic.total_tx_today)}` : "Waiting for ETW"}
+          hint={traffic ? `Down ${fmtBytes(traffic.total_rx_today)} · Up ${fmtBytes(traffic.total_tx_today)}` : "Starting usage tracker…"}
         />
         <Stat
-          label="Remaining allowance"
+          label="Left in your budget"
           value={budget?.budget ? fmtBytes(budget.remaining_bytes) : "No limit"}
           tone={budget?.exceeded ? "text-red-400" : budget?.threshold_reached ? "text-amber-300" : ""}
-          hint={budget?.budget ? `${budget.usage_pct.toFixed(1)}% of ${budget.budget.period} budget used` : "Set in Data management"}
+          hint={budget?.budget ? `${budget.usage_pct.toFixed(1)}% of ${budget.budget.period} limit used` : "Set one in Data management"}
         />
         <Stat
-          label="Est. days remaining"
-          value={budget?.prediction.estimated_days_remaining != null ? `${budget.prediction.estimated_days_remaining.toFixed(1)} d` : "–"}
-          hint={budget?.prediction.sufficient_data ? `Avg ${fmtBytes(budget.prediction.avg_daily_bytes)}/day` : "Collecting history"}
+          label="Estimated time left"
+          value={budget?.prediction.estimated_days_remaining != null ? `${budget.prediction.estimated_days_remaining.toFixed(1)} days` : "–"}
+          hint={budget?.prediction.sufficient_data ? `About ${fmtBytes(budget.prediction.avg_daily_bytes)}/day` : "Still learning your usage"}
         />
         <Stat
           label="Blocked / active"
@@ -142,22 +142,22 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
               <span className={cn("mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full", policy?.config.kill_switch ? "bg-red-500" : p.dot)} />
               <div className="text-sm text-zinc-300">
                 {policy?.config.kill_switch
-                  ? "Global kill switch is active in WFP. Non-Ephemeter traffic is blocked until you disable it or run recovery."
+                  ? "All internet access is paused right now. Only Ephemeter itself can run so you can turn it back on anytime."
                   : s.protection_detail}
                 <div className="mt-3 flex flex-wrap gap-2">
                   {s.protection === "service_down" && (
                     <Btn variant="primary" size="sm" onClick={installService}>
-                      Install / start service (admin)
+                      Enable protection (admin)
                     </Btn>
                   )}
                   {policy && (
                     policy.config.kill_switch ? (
                       <Btn variant="success" size="sm" onClick={() => toggleKillSwitch(false)}>
-                        Restore internet access
+                        Resume internet access
                       </Btn>
                     ) : (
                       <Btn variant="danger" size="sm" onClick={() => setConfirmKill(true)}>
-                        Enable kill switch
+                        Pause all internet
                       </Btn>
                     )
                   )}
@@ -186,8 +186,8 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
                 <dd>{svc.status.rule_count} / {svc.status.filter_count}</dd>
               </div>
               <div>
-                <dt className="text-zinc-500">Traffic monitor</dt>
-                <dd>{traffic?.active ? "ETW active" : "inactive"}</dd>
+                <dt className="text-zinc-500">Usage tracker</dt>
+                <dd>{traffic?.active ? "Active" : "Paused"}</dd>
               </div>
             </dl>
           )}
@@ -195,10 +195,10 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
         </Card>
 
         <Card className="p-5">
-          <h2 className="text-sm font-semibold text-zinc-100">Top consuming apps (7d)</h2>
-          <p className="mt-0.5 text-xs text-zinc-500">Measured ETW traffic (RX + TX).</p>
+          <h2 className="text-sm font-semibold text-zinc-100">Biggest data users (7 days)</h2>
+          <p className="mt-0.5 text-xs text-zinc-500">Total download and upload measured on this PC.</p>
           <ul className="mt-3 space-y-2 text-xs">
-            {topApps.length === 0 && <li className="text-zinc-500">No traffic samples recorded yet.</li>}
+            {topApps.length === 0 && <li className="text-zinc-500">No data usage recorded yet — browse normally and check back in a moment.</li>}
             {topApps.map((a) => (
               <li key={a.app_key} className="flex items-center justify-between gap-2">
                 <span className="truncate font-medium text-zinc-200" title={a.app_key}>
@@ -237,7 +237,7 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
 
       {confirmKill && (
         <Modal
-          title="Enable global internet kill switch?"
+          title="Pause all internet access?"
           onClose={() => setConfirmKill(false)}
           footer={
             <>
@@ -249,16 +249,16 @@ export function Dashboard({ goto }: { goto: (p: "apps" | "data" | "policies" | "
                   await toggleKillSwitch(true);
                 }}
               >
-                Enable kill switch
+                Pause internet
               </Btn>
             </>
           }
         >
           <p>
-            This installs persistent WFP block rules across all network traffic while keeping Ephemeter itself permitted so you can turn it back off.
+            This blocks internet access for every app except Ephemeter itself, so you can easily resume whenever you're ready.
           </p>
           <p className="text-xs text-zinc-400">
-            Emergency recovery is always available via <b>Settings → Remove all Ephemeter rules</b> or running{" "}
+            Need an emergency reset later? Go to <b>Settings → Remove all Ephemeter rules</b> or run{" "}
             <code className="rounded bg-zinc-950 px-1">ephemeter-svc.exe recover</code> as administrator.
           </p>
         </Modal>

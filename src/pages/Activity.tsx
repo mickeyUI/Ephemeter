@@ -56,7 +56,7 @@ export function Activity() {
     <div>
       <PageHeader
         title="Network activity"
-        subtitle="Live socket table from Windows (IP Helper), grouped by application. Shows what is open - not how much data was transferred."
+        subtitle="Live connections and open ports for every running app on your PC."
       />
       <Card>
         <div className="flex flex-wrap items-center gap-3 border-b border-zinc-800 p-3">

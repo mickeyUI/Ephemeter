@@ -1,225 +1,125 @@
-# Ephemeter — Milestone 1: application discovery and network blocking
+# Ephemeter — Windows Network & Data Management
 
-Windows 10/11 desktop app (Tauri 2 + React/TypeScript + Tailwind, Rust backend) that lists running
-applications, shows their network connections, and **blocks / unblocks an application's network access
-with Windows Filtering Platform (WFP)**.
+Windows 10/11 desktop app (Tauri 2 + React/TypeScript + Tailwind dark-first UI, Rust backend, SQLite) that lets you control which applications can access the internet, pause all traffic with a kill switch, block domains, track per-application data usage via Windows ETW, set budgets/allocations with rolling-average predictions, and configure operating modes.
 
-> **Honesty note on testing.** This code was written and verified in a Linux sandbox with no Windows,
-> no WFP and no GUI. What *was* verified, and what *was not*, is listed precisely in
-> [Tests performed](#tests-performed-and-results). The Windows acceptance tests (§10 of the brief) must be
-> run on a Windows machine using the checklist below — they have **not** been run yet.
+## Features Implemented
 
----
+- **Per-application blocking (WFP):** Persistent Windows Filtering Platform filters (`ALE_AUTH_CONNECT_V4/V6`, `ALE_AUTH_RECV_ACCEPT_V4/V6`) keyed by executable image (`ALE_APP_ID`), atomic transactions, IPv4 TCP connection reset (`SetTcpEntry`), probation auto-rollback, startup `reconcile()`, and emergency `ephemeter-svc.exe recover`.
+- **Global kill switch (WFP):** High-weight permits for Ephemeter itself plus low-weight catch-all block filters across all 4 ALE layers, togglable from **Dashboard** or **Policies**, and cleared by `recover`.
+- **Real-time traffic monitoring (ETW, no custom kernel driver):** Dedicated `EphemeterNetTrace` real-time session on `Microsoft-Windows-Kernel-Network`, counting only TCP/UDP send & receive opcodes (`10/11`, `26/27`, `42/43`, `58/59`) to avoid double-counting retransmits, flushed every 10 seconds to SQLite `traffic_usage` in 60-second buckets.
+- **Data budgets, allocations & predictions:** Global daily/weekly/monthly budgets, per-application allocations (warn or auto-block non-system apps), deduplicated `usage_alerts`, **Auto** mode hourly spike alerts, and rolling-average estimates for remaining days and exhaustion dates.
+- **Operating modes & domain rules:** Central `policies::evaluate()` engine covering `Ultimate Lockdown`, `Controlled`, `Auto`, and `Custom`. Global domain blocks resolve via DNS to IPv4/IPv6 WFP block filters (refreshed on startup, rule changes, and every 5 minutes, with optional temporary expiration).
+- **Active-window (foreground-only) tracking:** Live `GetForegroundWindow` detection inside the interactive UI session, with configurable grace period, exempt apps list, and safe monitoring-only default.
+- **Versioned SQLite schema:** Transactional, idempotent migrations (`v1` legacy `rules` preserved, `v2` adds `applications`, `application_permissions`, `domain_rules`, `connections_log`, `traffic_usage`, `data_budgets`, `application_allocations`, `policy_configs`, and `usage_alerts`).
+- **Dark-first 6-page UI:** **Dashboard**, **Applications**, **Network activity**, **Data management**, **Policies**, and **Settings**. In a plain browser (`npm run dev`), the UI shows a "desktop shell not detected" screen with no fake data.
 
-## 1. Layout
+## Architecture
 
+```text
+ephemeter.exe (unprivileged Tauri UI)
+  ├─ React + TypeScript + Tailwind dark-first UI
+  ├─ Process/socket polling (ToolHelp + IP Helper) & live foreground window detection
+  └─ Named pipe IPC (\\.\pipe\EphemeterSvc, ACL: SYSTEM, Admins, Interactive users)
+           │
+           ▼
+ephemeter-svc.exe (Windows service, LocalSystem, auto-start, depends on BFE)
+  ├─ WFP enforcement (per-app blocks, kill switch, DNS-resolved domain IP blocks)
+  ├─ ETW network traffic collector (Microsoft-Windows-Kernel-Network)
+  ├─ Budget, allocation, Auto spike alert, and probation rollback loops
+  └─ SQLite database (%ProgramData%\Ephemeter\ephemeter.db)
 ```
-src/                         React + TS + Tailwind UI (Dashboard, Applications, Network activity, Settings)
+
+### Project Layout
+
+```text
+src/                         React + TS + Tailwind UI (6 pages)
+scripts/
+  tauri.mjs                  Builds & stages ephemeter-svc.exe before dev/build
+  Test-Ephemeter.ps1         Safe loopback test harness (copies powershell.exe -> ecclient.exe)
+tests/
+  ui.smoke.test.tsx          jsdom smoke tests with mocked Tauri bridge
 src-tauri/
-  Cargo.toml                 workspace: ephemeter (UI) · ephemeter-core · ephemeter-service
-  src/                       Tauri app (UNPRIVILEGED)
-    main.rs
-    commands/{applications,connections,firewall}.rs     Tauri commands exposed to the frontend
-    services/{application_service,connection_service,firewall_service}.rs
-                                                         poller + events, IPC client for the service
-  core/src/                  shared library (no Tauri dependency → testable on its own)
-    windows/{processes,networking,wfp,elevation}.rs      native Windows APIs
-    services/enforcement_service.rs                      rule orchestration (runs in the service)
-    database/mod.rs                                      SQLite rule store
-    models/{application,connection}.rs   policy.rs  grouping.rs  ipc.rs  logging.rs
-  service/src/main.rs        ephemeter-svc.exe: Windows service host + admin CLI (install/recover/…)
+  src/commands/              Tauri commands (applications, connections, firewall, traffic, budget, policy)
+  core/src/
+    models/                  application, connection, traffic, budget, policy_config
+    windows/                 processes, networking, wfp, elevation, traffic (ETW), foreground
+    database/mod.rs          SQLite store + versioned migrations
+    budgets.rs               Period alignment & rolling-average prediction math
+    policies.rs              Central operating-mode policy evaluator
+    policy.rs                Safety guardrails (Windows dir, Defender, Ephemeter self-protection)
+    grouping.rs              Process grouping & PID-reuse attribution guard
+    ipc.rs                   Named-pipe JSON protocol
+    services/enforcement_service.rs
+  service/src/main.rs        Windows service host + CLI (install/uninstall/recover/status/run)
 ```
 
-The suggested structure put `windows/`, `database/` and `models/` in one crate. They are in a shared
-`ephemeter-core` crate instead because **both** the unprivileged UI and the elevated service need them,
-and keeping Tauri out of that crate lets it be type-checked and unit-tested without a GUI toolchain.
+## Build & Run
 
-## 2. Architecture and privilege model
-
-```
- ┌──────────── ephemeter.exe (Tauri UI, standard user) ────────────┐
- │ React UI ⇄ Tauri commands/events ⇄ poller (processes, sockets)  │
- └───────────────────────────────┬─────────────────────────────────┘
-                                 │ JSON over \\.\pipe\EphemeterSvc
-                                 │ (local only, ACL: SYSTEM, Admins, Interactive users)
- ┌───────────────────────────────▼─────────────────────────────────┐
- │ ephemeter-svc.exe   (Windows service, LocalSystem, auto-start,  │
- │ depends on BFE).  Validates every request (policy.rs), owns     │
- │ SQLite rules (%ProgramData%\Ephemeter\ephemeter.db), talks      │
- │ to WFP, resets live connections, rolls back unconfirmed rules.  │
- └───────────────────────────────┬─────────────────────────────────┘
-                                 ▼
-              Base Filtering Engine — persistent provider/sublayer/filters
-```
-
-* The UI **never runs elevated**. Admin rights are needed once, to install the service (UAC prompt).
-* Firewall policy lives in the BFE and the service, **not** in the UI: closing or crashing the UI changes nothing.
-* In a plain browser (`npm run dev`) the UI shows a "desktop shell not detected" page and **no data** —
-  nothing is simulated.
-
-## 3. Build and run
-
-Prerequisites (Windows 10/11 x64): Node 20+, Rust stable (`x86_64-pc-windows-msvc` toolchain),
-Visual Studio Build Tools (**Desktop development with C++** workload and Windows 10/11 SDK — needed for
-`link.exe` and the bundled SQLite), and WebView2 runtime (preinstalled on Windows 11).
+Prerequisites (Windows 10/11 x64): Node 20+, Rust stable (`x86_64-pc-windows-msvc`), Visual Studio Build Tools (**Desktop development with C++** + Windows 10/11 SDK), and WebView2 runtime.
 
 ```powershell
 npm install
-npm run tauri dev                          # builds ephemeter-svc.exe (debug), stages it, starts Ephemeter
+npm run tauri dev            # builds & stages ephemeter-svc.exe (debug), launches Ephemeter
 ```
 
-To build the installable Windows prototype (NSIS):
+To build the NSIS installer (`perMachine`, installs into `C:\Program Files\Ephemeter\`):
 
 ```powershell
-npm run tauri build                        # builds ephemeter-svc.exe (release), frontend, app, and installer
+npm run tauri build
 ```
 
-What `npm run tauri dev` and `npm run tauri build` do (via `scripts/tauri.mjs`):
-* Build `ephemeter-service` (`ephemeter-svc.exe`) for the matching profile (`debug` for `dev`, `release` for `build`, or the `--target` triple if supplied) and abort immediately on failure.
-* Stage `ephemeter-svc.exe` into `src-tauri/resources/ephemeter-svc.exe` (gitignored) so Tauri bundles it right next to `ephemeter.exe`.
-* Launch `@tauri-apps/cli` with your forwarded arguments (`beforeBuildCommand` also calls `node scripts/tauri.mjs --prepare-only` if `npx tauri build` is run directly).
+Output: `src-tauri\target\release\bundle\nsis\Ephemeter_0.1.0_x64-setup.exe`.
 
-Installer output:
-* `src-tauri\target\release\bundle\nsis\Ephemeter_0.1.0_x64-setup.exe`
-* Configured with `bundle.windows.nsis.installMode = "perMachine"` so it installs both `ephemeter.exe` and
-  `ephemeter-svc.exe` into `C:\Program Files\Ephemeter\`. That satisfies the service installer's
-  safe-path check without weakening security or passing `--allow-unsafe-path`.
-* The installer does **not** install or start the Windows service implicitly.
+### First-run Service Setup
 
-### First-run service setup
+1. Launch **Ephemeter** (runs unprivileged).
+2. Open **Settings → Install / start service…** (or click **Enable protection** in the top banner) and approve the UAC prompt.
+3. Wait for the sidebar indicator to turn green (**Protection active**).
+4. Note: `ephemeter-svc.exe install` automatically stops and restarts an already-running service so newly built binaries take effect. In development, if Cargo reports the `.exe` is locked, run `sc.exe stop EphemeterSvc` in an elevated prompt before `npm run tauri dev`.
 
-1. Run the installer (it prompts for administrator rights to install into `C:\Program Files\Ephemeter\`).
-2. Launch **Ephemeter** from the Start Menu or `C:\Program Files\Ephemeter\ephemeter.exe` (runs unprivileged).
-3. Open **Settings → Install / start service…** (or click the red banner button) and approve the UAC prompt.
-4. Wait for the sidebar status to turn green (**Service running**).
+## Safety & Recovery
 
-## 4. Permissions (granting administrator rights)
-
-Blocking needs the service. Either:
-
-* **From the UI:** *Settings → Install / start service…* (or the red banner button). Windows shows a UAC
-  prompt; approve it. An elevated console runs `ephemeter-svc install` and waits for a key press so you can read the result.
-* **From an elevated prompt:**
+- **Safety guardrails (`policy.rs`):** Essential Windows directories, Defender/Security binaries, and Ephemeter's own executables cannot be blocked.
+- **Probation auto-rollback:** New blocks automatically roll back after the configured window (default 30s) unless confirmed via **Keep rule** — enforced by the service even if the UI closes.
+- **In-app recovery:** **Settings → Remove all Ephemeter rules** deletes every Ephemeter filter (app blocks, kill switch, domain IP filters), sublayer, provider, and stored rule.
+- **Offline recovery (Admin prompt):**
   ```powershell
-  "C:\Program Files\Ephemeter\ephemeter-svc.exe" install
+  "C:\Program Files\Ephemeter\ephemeter-svc.exe" recover
   ```
-  In development (`target\debug`) the installer *refuses* by default because the service runs as SYSTEM and a
-  user-writable executable would be a privilege-escalation hole. The UI's debug builds pass
-  `--allow-unsafe-path` for you; from the CLI add it yourself, for development only.
+- **Logs:** `%ProgramData%\Ephemeter\logs\service.log` and `%LOCALAPPDATA%\Ephemeter\logs\ui.log` (exportable via **Settings → Export diagnostic logs**).
 
-Other CLI commands: `uninstall [--keep-rules]`, `recover`, `status`, `run` (foreground, for debugging).
+## Safe Blocking Test Harness
 
-## 5. WFP implementation
+Use `scripts/Test-Ephemeter.ps1` (three normal PowerShell windows, no admin needed):
 
-Implemented in `core/src/windows/wfp.rs`.
+```powershell
+.\scripts\Test-Ephemeter.ps1 -Role setup     # creates C:\Temp\ephemeter-test\ecclient.exe
+.\scripts\Test-Ephemeter.ps1 -Role server    # window 1: loopback echo server on 127.0.0.1:18080
+.\scripts\Test-Ephemeter.ps1 -Role client    # window 2: runs as ecclient.exe, pings every second
+```
 
-| Object | Details |
-|---|---|
-| Provider | `Ephemeter`, fixed GUID, **persistent** – everything we create is tagged with it, so everything can be found and removed |
-| Sublayer | `Ephemeter block rules`, persistent, weight 0x8000 |
-| Filters | 4 per blocked executable, persistent, action **BLOCK**, at `ALE_AUTH_CONNECT_V4/V6` and `ALE_AUTH_RECV_ACCEPT_V4/V6` |
-| Condition | `FWPM_CONDITION_ALE_APP_ID == FwpmGetAppIdFromFileName0(<exe path>)` – the program **image**, not name/PID |
+- Block `ecclient.exe` in **Applications** → client prints `FAIL` immediately and cannot reconnect.
+- Unblock (or let probation expire) → client prints `CONNECTED` / `OK` again.
 
-* *Executable identity*: the app-id condition matches every process started from that image, current and future,
-  including child processes that run the same executable. Optionally ("include child processes") the executables of
-  descendants running at block time are added as additional rules (checked with creation times, so a reused PPID is not
-  mistaken for a child; Windows-directory programs are never included). Children that spawn **later** with a *different*
-  exe are not covered — WFP has no process-tree condition.
-* *Existing connections*: ALE filters decide on new flows and Windows re-authorizes some existing ones, but that is not
-  guaranteed for established TCP. So after the filters commit, the service resets every live **IPv4 TCP** connection of
-  the blocked images with `SetTcpEntry(MIB_TCP_STATE_DELETE_TCB)` and re-reads the table to report what remains.
-  **IPv6 TCP has no equivalent Windows API**; those rely on WFP re-authorization and are reported to the user as "remaining".
-  UDP has no connection state; later datagrams are blocked by the filters.
-* *Atomicity*: every change is a WFP transaction – an error aborts it and nothing is committed.
-* *Persistence*: filters are persistent (BFE stores them and applies them at boot, even before the service starts) and
-  the intent is stored in SQLite. At service start `reconcile()` makes WFP match the DB: missing filters are re-created
-  one rule at a time, **orphan filters without a DB rule are removed** (fail open).
-* *Scope*: filters only name user-chosen executables. There is no catch-all filter. Loopback of a blocked app is also
-  blocked (so local-server tests work) — this can break an app's internal localhost IPC; that is intended for "block".
-* *Not blockable* (`policy.rs`, enforced inside the service): anything under the Windows directory (svchost, lsass, DNS
-  client, BITS, Windows Update, the firewall service…), Windows Defender/Security components, Ephemeter's own
-  executables, non-`.exe` or relative/`..` paths, processes whose path Windows hides.
+## Verification Status
 
-## 6. Recovery mechanism
+Verified on this Windows machine:
+- `npx tsc --noEmit` — pass
+- `npx vitest run tests` — pass (2/2 tests)
+- `npm run build` — pass (`dist/index.html`)
+- `cargo test --manifest-path src-tauri/Cargo.toml -p ephemeter-core` — pass (24/24 unit tests: migrations, rule DB, traffic accumulation, budgets/predictions, policy engine, domain matching, foreground policy, grouping/PID reuse, IPC, timestamps)
+- `cargo check --manifest-path src-tauri/Cargo.toml -p ephemeter-service` — pass (0 warnings)
+- Live runtime: `EphemeterSvc` installed and running with `wfp_ready: true` and `ETW (Microsoft-Windows-Kernel-Network)` active; global budget & predictions verified in the UI.
 
-1. **Atomic transactions** – a failed rule application is rolled back by WFP; if the DB write fails after WFP commit, the filters are removed again.
-2. **Never block-everything** – only named, policy-checked executables; essential Windows components and Ephemeter itself are refused.
-3. **Probation / auto-rollback** (default 30 s, Settings): a new block stays "pending" until the user presses *Keep rule*.
-   The deadline is stored in the DB and enforced by the **service** (survives UI crash/close and service restart); if it expires the rule is removed.
-4. **Unblock removes WFP filters first**, then the DB row, so access returns even if the DB write fails.
-5. **Settings → Remove all Ephemeter rules** (service call) deletes every filter of the provider, the sublayer, the provider and all DB rules.
-6. **Offline recovery**: `ephemeter-svc.exe recover` from an elevated prompt – works without UI and without the service running; falls back to
-   WFP-only removal if the DB is unreadable. The UI falls back to launching it (UAC) when the service is down. `uninstall` runs it first unless `--keep-rules`.
-7. **Service auto-restart** on failure (3 restarts). If it is stopped, persistent filters stay (blocked apps stay blocked – intended) and are manageable via (6).
-8. **Logging**: `%ProgramData%\Ephemeter\logs\service.log` (every block/unblock/rollback/recovery/error), `%LOCALAPPDATA%\Ephemeter\logs\ui.log`;
-   *Settings → Export diagnostic logs* bundles both plus state into `Documents\Ephemeter-diagnostics-*.txt`.
+Not yet verified end-to-end:
+- Full 10-step reboot/crash acceptance checklist on Windows.
+- Release NSIS installer build & installation into `C:\Program Files\Ephemeter\`.
 
-Last-resort manual removal (no Ephemeter binaries): `netsh wfp show filters` lists filters (provider "Ephemeter") but `netsh` cannot delete them; reinstalling
-Ephemeter and running `recover` is the supported path. Windows' own "Reset Windows Firewall" does **not** remove third-party WFP providers.
+## Honest Limitations
 
-## 7. Process and connection discovery
-
-* Processes: ToolHelp snapshot → `OpenProcess(QUERY_LIMITED_INFORMATION)` → `QueryFullProcessImageNameW` + `GetProcessTimes`. Identity = **(PID, creation time)**.
-  Grouped by normalized executable path; display name from the file's version resource. Protected processes (path inaccessible) are listed but can't be blocked (no identity for WFP).
-  Start/exit events are computed by diffing identities each refresh and pushed as `process-events`.
-* Connections: `GetExtendedTcpTable/GetExtendedUdpTable` (v4+v6, owner PID). Established / listening / UDP endpoints are separate in the UI.
-  Rows whose PID's start time doesn't match are not attributed (PID-reuse guard). **No byte counts** are shown — these tables don't have them.
-* Limitations: 1-N second polling can miss short-lived connections; UDP shows bound endpoints only; other users' processes may be path-inaccessible unless elevated.
-
-## 8. Tests performed and results
-
-**Executed in the Linux build sandbox (all passed):**
-
-| Test | Result |
-|---|---|
-| `cargo test -p ephemeter-core` – **13 unit tests**: rule DB CRUD / tree delete / probation / persistence across reopen; policy (Windows-dir, lookalike dirs, `..`, own binaries, Defender); grouping by path, listening vs established counts, **PID-reuse attribution guard**, stopped-but-blocked apps stay listed, "unknown" status when the service is down; IPC wire format; timestamp formatting | ✅ pass |
-| `cargo check --target x86_64-pc-windows-gnu` of `ephemeter-core` and `ephemeter-service` against the real `windows` 0.61 bindings (WFP, IP Helper, ToolHelp, named pipes, SCM) – zero warnings; a planted type error was confirmed to be caught, i.e. the Windows modules really are compiled | ✅ compiles |
-| `src-tauri/src/{commands,services}` (UI-side Rust) type-checked for the Windows target against a **stub** of the few Tauri types they use (`State`, `Manager::state`, `Emitter::emit`, `spawn_blocking`) | ✅ compiles against the stub |
-| `npx vitest run tests` – 2 jsdom tests of the real React UI with a mocked Tauri bridge (test-only): rendering, search/filters, disabled Block for protected processes, block dialog → `block_application` payload, unblock payload, established vs listening separation, **no data shown outside the desktop shell** | ✅ pass |
-| `tsc --noEmit` and `npm run build` | ✅ pass |
-
-* **Latest Windows runtime check (this machine):**
-  * `npx tsc --noEmit` — pass
-  * `npx vitest run tests` — pass (2/2 tests)
-  * `npm run build` — pass (`dist/index.html`)
-  * `cargo test --manifest-path src-tauri/Cargo.toml -p ephemeter-core` — pass (13/13 tests)
-  * Debug binaries `ephemeter.exe` and `ephemeter-svc.exe` built and running; `EphemeterSvc` installed with `wfp_ready: true`
-  * **Not verified yet:** the 10-step blocking acceptance checklist below, `npm run tauri build` (NSIS installer), and installing into `C:\Program Files\Ephemeter\`.
-
-**NOT executed:**
-* Anything that needs Windows: real WFP filter creation, blocking a real program, connection reset, unblock, UI/service restart persistence,
-  **reboot persistence**, the recovery CLI, UAC flows, the named-pipe ACL, the Tauri window itself.
-* `cargo check` of the full Tauri crate (`src-tauri/src/main.rs` with the real Tauri runtime): the sandbox has 2 GB RAM and the machine
-  thrashed compiling Tauri's `windows` dependency, so that single step was replaced by the stub check above. `main.rs` is ~35 lines of builder wiring.
-
-Because none of the runtime acceptance criteria could be exercised here, **Milestone 1 is not signed off** until the checklist below passes on Windows.
-
-### Windows acceptance checklist (run these)
-
-Use the safe harness `scripts/Test-Ephemeter.ps1`: it copies `powershell.exe` to `C:\Temp\ephemeter-test\ecclient.exe` (you block only that copy) and runs a
-loopback echo server (`-Role server`, normal PowerShell) plus a client that keeps one connection open and pings once per second (`-Role client`, runs as `ecclient.exe`;
-prints `CONNECTED`/`OK`/`FAIL`). Never test on svchost/lsass or programs you depend on.
-
-1. Start Ephemeter, install service (UAC) → sidebar "Service running". **List** shows `ecclient.exe` with correct path/PID(s).
-2. Network activity shows the client's ESTABLISHED socket to 127.0.0.1:18080; server's LISTENING socket.
-3. Block `ecclient.exe` (client) → client prints errors/stalls **immediately** (existing connection reset); banner reports resets; status "Blocked", applied-at time shown.
-4. Wait out probation without pressing *Keep* → rule disappears automatically (rollback). Block again and press *Keep rule*.
-5. Unblock → client works again. Re-block, close the UI → client stays blocked; reopen → still "Blocked".
-6. `sc stop EphemeterSvc` → blocked app **stays blocked**; UI shows red "service not running". `sc start EphemeterSvc` → state restored.
-7. Reboot → before logging in to Ephemeter, client launched from the test folder is still blocked; service log shows `reconcile`.
-8. `ephemeter-svc recover` (elevated) → all filters gone; `status` shows 0; client works.
-9. Try blocking `C:\Windows\System32\...` or Ephemeter itself → refused with a clear message.
-10. Kill the service mid-operation / run with BFE stopped → block fails with "No changes were made"; connectivity unchanged.
-
-## 9. Known limitations and unfinished work
-
-* **Untested on Windows** (see above). Expect to fix small runtime issues on first real run; the compile-level API usage is checked.
-* IPv6 established TCP connections cannot be reset by an API; they rely on WFP re-authorization (reported honestly in the UI).
-* Blocking includes loopback; no per-rule "allow localhost" option yet.
-* WFP app-id filters cannot follow a process tree: later-spawned children with different executables are not blocked.
-* Pipe ACL lets any *interactive local user* ask the service to block (policy-checked) / unblock; there is no per-user authorization. Acceptable for a single-user PC, not for multi-user machines.
-* Rules are keyed by path: renaming/moving the exe, or an update that replaces the file, is a different identity (filters keep the old path; they are not auto-migrated). App ids are resolved when filters are added, so replacing the file in place keeps matching by path.
-* Packaging: NSIS per-machine installer is configured in `src-tauri/tauri.conf.json` (not yet built/tested on a machine with MSVC Build Tools). The "start with Windows" option is intentionally not implemented (rules themselves are restored by the service at boot).
-* Polling-based: very short connections can be missed; no ETW-based start/stop notifications.
-* The probation timer uses the system clock; changing the clock backwards extends it.
-* Standard-user UI cannot read path/start time of protected or other-session processes; they're listed as "path not accessible" and not blockable.
+- **No custom kernel driver:** Per-app bandwidth throttling falls back to notify-only.
+- **Domain filtering:** Global domain blocks use DNS-resolved IP filters in WFP. Encrypted DNS (DoH), shared CDNs, ECH, and QUIC prevent 100% visibility/blocking without a local proxy or TLS interception. Per-app domain rules are stored and evaluated by `policies::evaluate()`.
+- **Active-window (foreground-only) mode:** Live window focus detection works in the UI session, with safe monitoring-only default; dynamic per-focus WFP rewriting is not enabled yet.
+- **IPv6 TCP resets:** Windows has no API equivalent to `SetTcpEntry` for IPv6; established IPv6 TCP connections rely on WFP re-authorization.
+- **Loopback included:** Blocking an app also blocks its localhost traffic.
+- **Single-user pipe ACL:** Any interactive local user can send policy-checked requests to the service.

@@ -99,7 +99,7 @@ export function Applications() {
     <div>
       <PageHeader
         title="Applications"
-        subtitle="Running programs grouped by executable. Blocking applies to the executable, not to a PID or process name."
+        subtitle="Control which apps on your PC can use the internet and see how much data each one used today."
         right={<Btn onClick={refresh}>Refresh</Btn>}
       />
       <Card>
@@ -133,8 +133,8 @@ export function Applications() {
                 <th className="px-3 py-2">Application</th>
                 <th className="px-3 py-2">PID</th>
                 <th className="px-3 py-2">Executable</th>
-                <th className="px-3 py-2 text-right">Today (↓ / ↑)</th>
-                <th className="px-3 py-2">Network status</th>
+                <th className="px-3 py-2 text-right">Used today (Down / Up)</th>
+                <th className="px-3 py-2">Status</th>
                 <th className="px-3 py-2 text-right">Action</th>
               </tr>
             </thead>

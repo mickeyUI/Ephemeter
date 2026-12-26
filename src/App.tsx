@@ -34,10 +34,10 @@ function Banners() {
       {svc?.state === "not_running" && (
         <div className="flex items-center justify-between gap-4 rounded-lg border border-red-800/70 bg-red-950/60 px-4 py-3 text-sm text-red-200">
           <div>
-            <b>Administrator rights required for blocking.</b> {svc.message}
+            <b>Turn on protection to block apps or track usage.</b> {svc.message}
           </div>
           <Btn variant="primary" size="sm" onClick={installService}>
-            Install / start service
+            Enable protection
           </Btn>
         </div>
       )}
@@ -51,7 +51,7 @@ function Banners() {
         return (
           <div key={a.id} className="flex items-center justify-between gap-4 rounded-lg border border-amber-700/70 bg-amber-950/60 px-4 py-3 text-sm text-amber-200">
             <div>
-              <b>{a.display_name}</b> is blocked on probation - it will be <b>rolled back in {left}s</b> unless you keep the rule. Check that everything still works.
+              <b>{a.display_name}</b> is temporarily blocked — it will <b>automatically unblock in {left}s</b> unless you keep it blocked.
             </div>
             <div className="flex shrink-0 gap-2">
               <Btn size="sm" variant="success" onClick={() => confirm(a)}>
@@ -128,7 +128,7 @@ function Shell() {
       <aside className="flex w-56 shrink-0 flex-col border-r border-zinc-800/80 bg-zinc-950 text-zinc-300">
         <div className="px-5 py-5">
           <div className="text-lg font-semibold tracking-tight text-white">Ephemeter</div>
-          <div className="text-xs text-zinc-500">v0.1.0 · Local WFP</div>
+          <div className="text-xs text-zinc-500">v0.1.0 · Network Control</div>
         </div>
         <nav className="flex-1 space-y-0.5 px-2">
           {NAV.map((n) => (
@@ -151,7 +151,7 @@ function Shell() {
         <div className="border-t border-zinc-800/80 px-5 py-4 text-xs text-zinc-400">
           <div className="flex items-center gap-2">
             <span className={cn("h-2 w-2 rounded-full", svcOk ? "bg-emerald-500" : "bg-red-500")} />
-            {svcOk ? "Service running" : "Service not running"}
+            {svcOk ? "Protection active" : "Protection paused"}
           </div>
         </div>
       </aside>
