@@ -164,6 +164,7 @@ USAGE (run from an elevated prompt):
 
         let mut last_tick = std::time::Instant::now();
         let mut last_flush = std::time::Instant::now();
+        let mut last_budget = std::time::Instant::now();
         while !stop.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(300));
             if last_tick.elapsed() >= Duration::from_secs(2) {
@@ -173,6 +174,10 @@ USAGE (run from an elevated prompt):
             if last_flush.elapsed() >= Duration::from_secs(10) {
                 enf.flush_traffic();
                 last_flush = std::time::Instant::now();
+            }
+            if last_budget.elapsed() >= Duration::from_secs(30) {
+                enf.enforce_budgets();
+                last_budget = std::time::Instant::now();
             }
             if server.is_finished() {
                 break;

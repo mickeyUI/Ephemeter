@@ -1,6 +1,16 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BlockResult, Connection, ProcessEvents, Settings, Snapshot, TrafficSummary } from "./types";
+import type {
+  BlockResult,
+  BudgetOverview,
+  BudgetPeriod,
+  Connection,
+  LimitAction,
+  ProcessEvents,
+  Settings,
+  Snapshot,
+  TrafficSummary,
+} from "./types";
 
 /** True only inside the Ephemeter desktop shell. In a plain browser there is
  *  no Rust backend, so NO data is shown - nothing is simulated. */
@@ -21,6 +31,14 @@ export const api = {
   recoverNow: () => invoke<string>("recover_now"),
   exportLogs: () => invoke<string>("export_logs"),
   getTrafficSummary: (days = 7) => invoke<TrafficSummary>("get_traffic_summary", { days }),
+  getBudgetOverview: () => invoke<BudgetOverview>("get_budget_overview"),
+  setBudget: (period: BudgetPeriod, limitBytes: number, warnThresholdPct: number, limitAction: LimitAction) =>
+    invoke<BudgetOverview>("set_budget", { period, limitBytes, warnThresholdPct, limitAction }),
+  clearBudget: () => invoke<BudgetOverview>("clear_budget"),
+  setAppAllocation: (appKey: string, limitBytes: number, warnThresholdPct: number, limitAction: LimitAction) =>
+    invoke<BudgetOverview>("set_app_allocation", { appKey, limitBytes, warnThresholdPct, limitAction }),
+  deleteAppAllocation: (appKey: string) => invoke<BudgetOverview>("delete_app_allocation", { appKey }),
+  ackAlert: (id: number) => invoke<BudgetOverview>("ack_alert", { id }),
 };
 
 export function onSnapshot(cb: (s: Snapshot) => void): Promise<UnlistenFn> {

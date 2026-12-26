@@ -7,6 +7,7 @@
 //! * `grouping`    - pure application/connection grouping logic
 //! * `ipc`         - UI <-> service protocol over a named pipe
 
+pub mod budgets;
 pub mod database;
 pub mod grouping;
 pub mod ipc;

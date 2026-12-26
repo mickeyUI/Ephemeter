@@ -9,10 +9,13 @@
 //!           ones re-created individually (one bad path can't block the rest)
 //!  tick:    rules still on probation after their deadline are rolled back
 
+use crate::budgets;
 use crate::database::RuleDb;
 use crate::ipc::{BlockResult, Request, Response, ServiceStatus};
 use crate::logging::now_secs;
-use crate::models::{Rule, TrafficSummary};
+use crate::models::{
+    AllocationStatus, BudgetOverview, BudgetPeriod, LimitAction, Rule, TrafficSummary,
+};
 use crate::policy::{self, normalize};
 use crate::windows::traffic::{self, TrafficCollector};
 use crate::windows::wfp::{self, Engine};
@@ -125,6 +128,215 @@ impl Enforcement {
         })
     }
 
+    /// Compute the full global budget, per-application allocations, rolling prediction, and alerts.
+    pub fn budget_overview(&self) -> Result<BudgetOverview, String> {
+        self.flush_traffic();
+        let now = now_secs();
+        let db = self.db();
+        let budget = db.get_active_budget().map_err(|e| format!("database error: {e}"))?;
+        let history_since = now - 7 * 86_400;
+        let hourly_history = db.query_hourly_traffic(history_since).map_err(|e| format!("database error: {e}"))?;
+        let alerts = db.list_active_alerts(25).map_err(|e| format!("database error: {e}"))?;
+
+        let Some(budget) = budget else {
+            let prediction = budgets::compute_prediction(None, &hourly_history, now);
+            return Ok(BudgetOverview {
+                prediction,
+                alerts,
+                ..Default::default()
+            });
+        };
+
+        let period_start = budgets::period_start_for(now, budget.period);
+        let (rx, tx) = db
+            .query_total_traffic_since(period_start)
+            .map_err(|e| format!("database error: {e}"))?;
+        let consumed_total = rx.saturating_add(tx);
+        let remaining_bytes = budget.limit_bytes.saturating_sub(consumed_total);
+        let pct = budgets::usage_pct(consumed_total, budget.limit_bytes);
+        let threshold_reached = pct >= budget.warn_threshold_pct as f64;
+        let exceeded = consumed_total >= budget.limit_bytes && budget.limit_bytes > 0;
+        let prediction = budgets::compute_prediction(Some(remaining_bytes), &hourly_history, now);
+
+        let raw_allocs = db.list_allocations(budget.id).map_err(|e| format!("database error: {e}"))?;
+        let mut allocations = Vec::with_capacity(raw_allocs.len());
+        for a in raw_allocs {
+            let (arx, atx) = db
+                .query_app_traffic_since(&a.app_key, period_start)
+                .map_err(|e| format!("database error: {e}"))?;
+            let atotal = arx.saturating_add(atx);
+            let arem = a.limit_bytes.saturating_sub(atotal);
+            let apct = budgets::usage_pct(atotal, a.limit_bytes);
+            allocations.push(AllocationStatus {
+                allocation: a.clone(),
+                consumed_rx: arx,
+                consumed_tx: atx,
+                consumed_total: atotal,
+                remaining_bytes: arem,
+                usage_pct: apct,
+                threshold_reached: apct >= a.warn_threshold_pct as f64,
+                exceeded: atotal >= a.limit_bytes && a.limit_bytes > 0,
+            });
+        }
+
+        Ok(BudgetOverview {
+            budget: Some(budget),
+            consumed_rx: rx,
+            consumed_tx: tx,
+            consumed_total,
+            remaining_bytes,
+            usage_pct: pct,
+            threshold_reached,
+            exceeded,
+            prediction,
+            allocations,
+            alerts,
+        })
+    }
+
+    /// Create or update the active global data budget and return the updated overview.
+    pub fn set_budget(
+        &self,
+        period: BudgetPeriod,
+        limit_bytes: u64,
+        warn_threshold_pct: u8,
+        limit_action: LimitAction,
+    ) -> Result<BudgetOverview, String> {
+        if limit_bytes == 0 {
+            return Err("Budget limit must be greater than zero.".into());
+        }
+        let now = now_secs();
+        let period_start = budgets::period_start_for(now, period);
+        self.db()
+            .upsert_active_budget(period, limit_bytes, warn_threshold_pct, limit_action, period_start, now)
+            .map_err(|e| format!("database error: {e}"))?;
+        nc_info!("budget updated: period={} limit={}B warn={}% action={}", period.as_str(), limit_bytes, warn_threshold_pct, limit_action.as_str());
+        self.budget_overview()
+    }
+
+    /// Disable the active global data budget and return the updated overview.
+    pub fn clear_budget(&self) -> Result<BudgetOverview, String> {
+        self.db().clear_active_budget().map_err(|e| format!("database error: {e}"))?;
+        nc_info!("global budget cleared");
+        self.budget_overview()
+    }
+
+    /// Add or update a per-application allocation under the active global budget.
+    pub fn set_app_allocation(
+        &self,
+        app_key: &str,
+        limit_bytes: u64,
+        warn_threshold_pct: u8,
+        limit_action: LimitAction,
+    ) -> Result<BudgetOverview, String> {
+        if limit_bytes == 0 {
+            return Err("Allocation limit must be greater than zero.".into());
+        }
+        let now = now_secs();
+        let budget = self
+            .db()
+            .get_active_budget()
+            .map_err(|e| format!("database error: {e}"))?
+            .ok_or_else(|| "Set a global data budget before adding per-application allocations.".to_string())?;
+        self.db()
+            .upsert_allocation(budget.id, app_key, limit_bytes, warn_threshold_pct, limit_action, now)
+            .map_err(|e| format!("database error: {e}"))?;
+        nc_info!("allocation updated for {app_key}: limit={limit_bytes}B action={}", limit_action.as_str());
+        self.budget_overview()
+    }
+
+    /// Remove a per-application allocation under the active global budget.
+    pub fn delete_app_allocation(&self, app_key: &str) -> Result<BudgetOverview, String> {
+        let budget = self
+            .db()
+            .get_active_budget()
+            .map_err(|e| format!("database error: {e}"))?;
+        if let Some(b) = budget {
+            self.db()
+                .delete_allocation(b.id, app_key)
+                .map_err(|e| format!("database error: {e}"))?;
+        }
+        self.budget_overview()
+    }
+
+    /// Mark an alert as acknowledged and return the updated budget overview.
+    pub fn ack_alert(&self, id: i64) -> Result<BudgetOverview, String> {
+        self.db()
+            .acknowledge_alert(id, now_secs())
+            .map_err(|e| format!("database error: {e}"))?;
+        self.budget_overview()
+    }
+
+    /// Evaluate active budget thresholds and per-application allocations, recording alerts
+    /// and blocking non-system applications whose allocations are exceeded with a block action.
+    pub fn enforce_budgets(&self) {
+        let overview = match self.budget_overview() {
+            Ok(o) => o,
+            Err(e) => {
+                nc_error!("budget check failed: {e}");
+                return;
+            }
+        };
+        let Some(budget) = overview.budget else {
+            return;
+        };
+        let now = now_secs();
+        let period_start = budgets::period_start_for(now, budget.period);
+
+        if overview.exceeded {
+            let extra = if budget.limit_action == LimitAction::Throttle {
+                " (throttling is not available without a kernel driver; notify-only fallback active)"
+            } else {
+                ""
+            };
+            let _ = self.db().record_alert_once(
+                "global_budget_exceeded",
+                "critical",
+                None,
+                &format!("Global {} data budget exceeded ({:.1}%).{extra}", budget.period.as_str(), overview.usage_pct),
+                period_start,
+                now,
+            );
+        } else if overview.threshold_reached {
+            let _ = self.db().record_alert_once(
+                "global_budget_warn",
+                "warning",
+                None,
+                &format!("Global {} data budget reached {:.1}%.", budget.period.as_str(), overview.usage_pct),
+                period_start,
+                now,
+            );
+        }
+
+        for a in overview.allocations {
+            let key = &a.allocation.app_key;
+            if a.exceeded {
+                let inserted = self.db().record_alert_once(
+                    "app_alloc_exceeded",
+                    "critical",
+                    Some(key),
+                    &format!("Data allocation exceeded for {key} ({:.1}%).", a.usage_pct),
+                    period_start,
+                    now,
+                ).unwrap_or(false);
+                if inserted && matches!(a.allocation.limit_action, LimitAction::Block | LimitAction::BlockPeriod) {
+                    if let Err(e) = self.block(key, None, vec![], 0) {
+                        nc_warn!("could not auto-block {key} after exceeding allocation: {e}");
+                    }
+                }
+            } else if a.threshold_reached {
+                let _ = self.db().record_alert_once(
+                    "app_alloc_warn",
+                    "warning",
+                    Some(key),
+                    &format!("Data allocation reached {:.1}% for {key}.", a.usage_pct),
+                    period_start,
+                    now,
+                );
+            }
+        }
+    }
+
     fn db(&self) -> std::sync::MutexGuard<'_, RuleDb> {
         self.db.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -142,6 +354,16 @@ impl Enforcement {
             Request::RecoverAll => self.recover_all().map(Response::ok),
             Request::ReadLog { max_lines } => Ok(Response::ok(crate::logging::tail(&self.log_path, max_lines.min(5000)))),
             Request::TrafficSummary { days } => self.traffic_summary(days).map(Response::ok),
+            Request::BudgetOverview => self.budget_overview().map(Response::ok),
+            Request::SetBudget { period, limit_bytes, warn_threshold_pct, limit_action } => {
+                self.set_budget(period, limit_bytes, warn_threshold_pct, limit_action).map(Response::ok)
+            }
+            Request::ClearBudget => self.clear_budget().map(Response::ok),
+            Request::SetAppAllocation { app_key, limit_bytes, warn_threshold_pct, limit_action } => {
+                self.set_app_allocation(&app_key, limit_bytes, warn_threshold_pct, limit_action).map(Response::ok)
+            }
+            Request::DeleteAppAllocation { app_key } => self.delete_app_allocation(&app_key).map(Response::ok),
+            Request::AckAlert { id } => self.ack_alert(id).map(Response::ok),
         };
         r.unwrap_or_else(|e| {
             nc_error!("request failed: {e}");

@@ -149,3 +149,71 @@ export interface TrafficSummary {
   apps: AppTraffic[];
   hourly_today: TrafficBucket[];
 }
+
+export type BudgetPeriod = "daily" | "weekly" | "monthly";
+export type LimitAction = "notify" | "throttle" | "block" | "block_period";
+
+export interface DataBudget {
+  id: number;
+  period: BudgetPeriod;
+  limit_bytes: number;
+  warn_threshold_pct: number;
+  limit_action: LimitAction;
+  period_start: number;
+  active: boolean;
+  updated_at: number;
+}
+
+export interface AppAllocation {
+  app_key: string;
+  budget_id: number;
+  limit_bytes: number;
+  warn_threshold_pct: number;
+  limit_action: LimitAction;
+  updated_at: number;
+}
+
+export interface AllocationStatus {
+  allocation: AppAllocation;
+  consumed_rx: number;
+  consumed_tx: number;
+  consumed_total: number;
+  remaining_bytes: number;
+  usage_pct: number;
+  threshold_reached: boolean;
+  exceeded: boolean;
+}
+
+export interface UsagePrediction {
+  avg_hourly_bytes: number;
+  avg_daily_bytes: number;
+  estimated_days_remaining: number | null;
+  estimated_exhaustion_at: number | null;
+  sufficient_data: boolean;
+  sample_hours: number;
+  note: string;
+}
+
+export interface UsageAlert {
+  id: number;
+  kind: string;
+  severity: string;
+  app_key: string | null;
+  message: string;
+  created_at: number;
+  acknowledged_at: number | null;
+}
+
+export interface BudgetOverview {
+  budget: DataBudget | null;
+  consumed_rx: number;
+  consumed_tx: number;
+  consumed_total: number;
+  remaining_bytes: number;
+  usage_pct: number;
+  threshold_reached: boolean;
+  exceeded: boolean;
+  prediction: UsagePrediction;
+  allocations: AllocationStatus[];
+  alerts: UsageAlert[];
+}

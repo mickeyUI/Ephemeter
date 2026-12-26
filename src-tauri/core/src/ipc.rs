@@ -1,7 +1,7 @@
 //! UI <-> enforcement-service protocol: one JSON request line, one JSON
 //! response line, over the local-only named pipe `\\.\pipe\EphemeterSvc`.
 
-use crate::models::Rule;
+use crate::models::{BudgetPeriod, LimitAction, Rule};
 use serde::{Deserialize, Serialize};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\EphemeterSvc";
@@ -34,6 +34,28 @@ pub enum Request {
         #[serde(default)]
         days: u32,
     },
+    /// Return global budget, allocations, usage prediction, and active alerts.
+    BudgetOverview,
+    /// Create or update the active global data budget.
+    SetBudget {
+        period: BudgetPeriod,
+        limit_bytes: u64,
+        warn_threshold_pct: u8,
+        limit_action: LimitAction,
+    },
+    /// Deactivate the global data budget.
+    ClearBudget,
+    /// Set or update a per-application data allocation under the active budget.
+    SetAppAllocation {
+        app_key: String,
+        limit_bytes: u64,
+        warn_threshold_pct: u8,
+        limit_action: LimitAction,
+    },
+    /// Remove a per-application allocation under the active budget.
+    DeleteAppAllocation { app_key: String },
+    /// Acknowledge a usage alert.
+    AckAlert { id: i64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]

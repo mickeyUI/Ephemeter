@@ -30,6 +30,12 @@ fn main() {
             commands::firewall::recover_now,
             commands::firewall::export_logs,
             commands::traffic::get_traffic_summary,
+            commands::budget::get_budget_overview,
+            commands::budget::set_budget,
+            commands::budget::clear_budget,
+            commands::budget::set_app_allocation,
+            commands::budget::delete_app_allocation,
+            commands::budget::ack_alert,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Ephemeter");
