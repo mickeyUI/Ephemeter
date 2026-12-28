@@ -76,9 +76,9 @@ pub async fn recover_now(state: State<'_, Arc<AppState>>) -> Result<String, Stri
     r
 }
 
-/// Assemble a diagnostic/crash report containing app version, service status,
-/// stored rules, UI errors, and tails of both logs. When `redact` is true, local
-/// Windows username/home path prefixes are scrubbed before returning.
+/// Assemble a compact diagnostic/crash report containing app version, service
+/// status, stored rules, UI errors, and high-signal log entries. When `redact`
+/// is true, local Windows username/home path prefixes are scrubbed before returning.
 fn build_diagnostics_bundle(snap: &crate::services::application_service::Snapshot, max_lines: usize, redact: bool) -> String {
     let mut out = String::new();
     out.push_str(&format!("Ephemeter diagnostics - {}\n", logging::timestamp(logging::now_secs())));
@@ -90,16 +90,16 @@ fn build_diagnostics_bundle(snap: &crate::services::application_service::Snapsho
     out.push_str(&serde_json::to_string_pretty(&rules).unwrap_or_default());
     out.push_str("\n\n== Last errors seen by UI ==\n");
     out.push_str(&snap.errors.join("\n"));
-    out.push_str(&format!("\n\n== Service log (last {max_lines} lines) ==\n"));
-    match firewall_service::read_service_log(max_lines) {
-        Ok(s) => out.push_str(&s),
+    out.push_str(&format!("\n\n== Service log (compact, max {max_lines} lines) ==\n"));
+    match firewall_service::read_service_log(max_lines * 5) {
+        Ok(s) => out.push_str(&logging::compact_log(&s, max_lines)),
         Err(e) => {
             out.push_str(&format!("(service unreachable: {e}; reading file directly)\n"));
-            out.push_str(&logging::tail(&logging::program_data_dir().join("logs").join("service.log"), max_lines));
+            out.push_str(&logging::compact_tail(&logging::program_data_dir().join("logs").join("service.log"), max_lines));
         }
     }
-    out.push_str(&format!("\n\n== UI log (last {max_lines} lines) ==\n"));
-    out.push_str(&logging::tail(&logging::local_app_dir().join("logs").join("ui.log"), max_lines));
+    out.push_str(&format!("\n\n== UI log (compact, max {max_lines} lines) ==\n"));
+    out.push_str(&logging::compact_tail(&logging::local_app_dir().join("logs").join("ui.log"), max_lines));
     if redact {
         logging::scrub_user_paths(&out)
     } else {
@@ -107,11 +107,11 @@ fn build_diagnostics_bundle(snap: &crate::services::application_service::Snapsho
     }
 }
 
-/// Return a redacted crash/diagnostic log string for previewing and copying from Settings.
+/// Return a compact, redacted crash/diagnostic log string for previewing and copying from Settings.
 #[tauri::command]
 pub async fn get_crash_log(state: State<'_, Arc<AppState>>, max_lines: Option<usize>) -> Result<String, String> {
     let snap = state.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
-    let lines = max_lines.unwrap_or(200).clamp(20, 2000);
+    let lines = max_lines.unwrap_or(80).clamp(20, 500);
     blocking(move || Ok(build_diagnostics_bundle(&snap, lines, true))).await
 }
 

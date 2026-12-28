@@ -171,6 +171,62 @@ pub fn tail(path: &Path, max_lines: usize) -> String {
     }
 }
 
+/// Filter log text down to high-signal debugging lines (`WARN`, `ERROR`, `PANIC`,
+/// and the last 10 lines for immediate context) while collapsing consecutive
+/// identical entries after stripping the leading timestamp.
+pub fn compact_log(text: &str, max_lines: usize) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let tail_start = lines.len().saturating_sub(10);
+    let mut selected: Vec<&str> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let is_important = line.contains("[ERROR]")
+            || line.contains("[WARN]")
+            || line.contains("[PANIC]")
+            || line.contains("service starting")
+            || line.contains("service stopping")
+            || line.contains("BLOCK ")
+            || line.contains("UNBLOCK ")
+            || line.contains("RECOVERY")
+            || line.contains("ROLLBACK");
+        if is_important || idx >= tail_start {
+            selected.push(*line);
+        }
+    }
+    // Collapse consecutive duplicate message bodies (ignoring the 20-char UTC timestamp prefix).
+    fn body_of(s: &str) -> &str {
+        s.get(21..).unwrap_or(s)
+    }
+    let mut collapsed: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < selected.len() {
+        let body = body_of(selected[i]);
+        let mut j = i + 1;
+        while j < selected.len() && body_of(selected[j]) == body {
+            j += 1;
+        }
+        let count = j - i;
+        if count > 1 {
+            collapsed.push(format!("{} (repeated {}x)", selected[j - 1], count));
+        } else {
+            collapsed.push(selected[i].to_string());
+        }
+        i = j;
+    }
+    let start = collapsed.len().saturating_sub(max_lines);
+    collapsed[start..].join("\n")
+}
+
+/// Read a log file and return a compact high-signal subset suitable for crash reports.
+pub fn compact_tail(path: &Path, max_lines: usize) -> String {
+    match fs::read_to_string(path) {
+        Ok(s) => compact_log(&s, max_lines),
+        Err(e) => format!("(could not read {}: {})", path.display(), e),
+    }
+}
+
 pub fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -215,5 +271,19 @@ mod tests {
         let json_scrubbed = scrub_users_segments(json_sample);
         assert!(!json_scrubbed.contains("Bob"));
         assert!(json_scrubbed.contains("<USER>"));
+    }
+
+    #[test]
+    fn compacts_and_deduplicates_log_lines() {
+        let raw = [
+            "2026-12-28 01:00:00Z [INFO] [service] domain WFP sync complete: 0 IP filter(s) from 0 active domain(s)",
+            "2026-12-28 01:05:00Z [INFO] [service] domain WFP sync complete: 0 IP filter(s) from 0 active domain(s)",
+            "2026-12-28 01:10:00Z [ERROR] [service] WFP failed: boom",
+            "2026-12-28 01:15:00Z [ERROR] [service] WFP failed: boom",
+            "2026-12-28 01:20:00Z [INFO] [service] routine tick",
+        ]
+        .join("\n");
+        let out = compact_log(&raw, 20);
+        assert!(out.contains("WFP failed: boom (repeated 2x)"));
     }
 }

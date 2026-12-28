@@ -332,7 +332,10 @@ impl Enforcement {
         }
         if let Ok(engine) = Engine::open() {
             match engine.sync_domain_blocks(&entries) {
-                Ok(n) => nc_info!("domain WFP sync complete: {n} IP filter(s) from {} active domain(s)", entries.len()),
+                Ok(n) if n > 0 || !entries.is_empty() => {
+                    nc_info!("domain WFP sync: {n} IP filter(s) from {} active domain(s)", entries.len());
+                }
+                Ok(_) => {}
                 Err(e) => nc_warn!("domain WFP sync failed: {e}"),
             }
         }
