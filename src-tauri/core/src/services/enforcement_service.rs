@@ -377,11 +377,15 @@ impl Enforcement {
     pub fn enforce_budgets(&self) {
         let now = now_secs();
         // Check Auto mode hourly traffic spike threshold.
-        if let Ok(cfg) = self.db().load_policy_config() {
+        // Bind `cfg` and `total_res` before branching so the `MutexGuard<RuleDb>` temporary
+        // is dropped at the semicolon (avoids a Rust 2021 `if let` self-deadlock).
+        let cfg_res = self.db().load_policy_config();
+        if let Ok(cfg) = cfg_res {
             if cfg.mode == OperatingMode::Auto && cfg.auto_alert_mb_per_hour > 0 {
                 let threshold_bytes = cfg.auto_alert_mb_per_hour.saturating_mul(1024 * 1024);
                 let hour_start = now - 3600;
-                if let Ok((rx, tx)) = self.db().query_total_traffic_since(hour_start) {
+                let total_res = self.db().query_total_traffic_since(hour_start);
+                if let Ok((rx, tx)) = total_res {
                     let total = rx.saturating_add(tx);
                     if total >= threshold_bytes {
                         let _ = self.db().record_alert_once(
@@ -726,7 +730,8 @@ impl Enforcement {
             }
         }
         // Re-apply persisted kill switch and active global domain IP blocks.
-        if let Ok(cfg) = self.db().load_policy_config() {
+        let cfg_res = self.db().load_policy_config();
+        if let Ok(cfg) = cfg_res {
             if let Err(e) = engine.set_kill_switch(cfg.kill_switch, &self.own_paths) {
                 nc_error!("reconcile: could not sync kill switch: {e}");
             }
@@ -754,4 +759,34 @@ impl Enforcement {
 fn file_stem(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
     name.strip_suffix(".exe").or_else(|| name.strip_suffix(".EXE")).unwrap_or(name).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enforce_budgets_auto_mode_does_not_deadlock() {
+        let dir = std::env::temp_dir().join(format!("ephemeter-enf-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("test.db");
+        let log_path = dir.join("test.log");
+        let enf = Enforcement::new(&db_path, &log_path).unwrap();
+
+        let mut cfg = PolicyConfig::default();
+        cfg.mode = OperatingMode::Auto;
+        cfg.auto_alert_mb_per_hour = 10;
+        enf.db().save_policy_config(&cfg, now_secs()).unwrap();
+
+        let now = now_secs();
+        enf.db()
+            .add_traffic_deltas(&[("c:\\apps\\browser.exe".into(), now - 60, 60, 20 * 1024 * 1024, 0)])
+            .unwrap();
+
+        // Must complete without self-deadlocking on `self.db()` and emit the spike alert.
+        enf.enforce_budgets();
+        let alerts = enf.db().list_active_alerts(10).unwrap();
+        assert!(alerts.iter().any(|a| a.kind == "auto_mode_spike"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

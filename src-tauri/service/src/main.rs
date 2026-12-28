@@ -284,7 +284,11 @@ USAGE (run from an elevated prompt):
                     }
                 }
             }
-            if service.query_status()?.current_state != ServiceState::Running {
+            let st = service.query_status()?.current_state;
+            if st == ServiceState::StopPending {
+                eprintln!("ERROR: existing EphemeterSvc did not stop in time (still StopPending). Run `taskkill /F /IM ephemeter-svc.exe` from an admin prompt and retry.");
+                nc_warn!("install: existing service remained StopPending after timeout");
+            } else if st != ServiceState::Running {
                 service.start::<OsString>(&[])?;
             }
             Ok(())
