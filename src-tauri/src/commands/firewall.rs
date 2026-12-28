@@ -76,32 +76,51 @@ pub async fn recover_now(state: State<'_, Arc<AppState>>) -> Result<String, Stri
     r
 }
 
-/// Writes a diagnostics bundle (UI log, service log, service status, rules) to Documents.
+/// Assemble a diagnostic/crash report containing app version, service status,
+/// stored rules, UI errors, and tails of both logs. When `redact` is true, local
+/// Windows username/home path prefixes are scrubbed before returning.
+fn build_diagnostics_bundle(snap: &crate::services::application_service::Snapshot, max_lines: usize, redact: bool) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Ephemeter diagnostics - {}\n", logging::timestamp(logging::now_secs())));
+    out.push_str(&format!("UI version: {}\n\n", env!("CARGO_PKG_VERSION")));
+    out.push_str("== Service state ==\n");
+    out.push_str(&serde_json::to_string_pretty(&snap.service).unwrap_or_default());
+    out.push_str("\n\n== Rules ==\n");
+    let rules: Vec<_> = snap.applications.iter().filter_map(|a| a.rule.clone()).collect();
+    out.push_str(&serde_json::to_string_pretty(&rules).unwrap_or_default());
+    out.push_str("\n\n== Last errors seen by UI ==\n");
+    out.push_str(&snap.errors.join("\n"));
+    out.push_str(&format!("\n\n== Service log (last {max_lines} lines) ==\n"));
+    match firewall_service::read_service_log(max_lines) {
+        Ok(s) => out.push_str(&s),
+        Err(e) => {
+            out.push_str(&format!("(service unreachable: {e}; reading file directly)\n"));
+            out.push_str(&logging::tail(&logging::program_data_dir().join("logs").join("service.log"), max_lines));
+        }
+    }
+    out.push_str(&format!("\n\n== UI log (last {max_lines} lines) ==\n"));
+    out.push_str(&logging::tail(&logging::local_app_dir().join("logs").join("ui.log"), max_lines));
+    if redact {
+        logging::scrub_user_paths(&out)
+    } else {
+        out
+    }
+}
+
+/// Return a redacted crash/diagnostic log string for previewing and copying from Settings.
+#[tauri::command]
+pub async fn get_crash_log(state: State<'_, Arc<AppState>>, max_lines: Option<usize>) -> Result<String, String> {
+    let snap = state.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
+    let lines = max_lines.unwrap_or(200).clamp(20, 2000);
+    blocking(move || Ok(build_diagnostics_bundle(&snap, lines, true))).await
+}
+
+/// Writes a redacted diagnostics bundle (UI log, service log, service status, rules) to Documents.
 #[tauri::command]
 pub async fn export_logs(state: State<'_, Arc<AppState>>) -> Result<String, String> {
     let snap = state.snapshot.lock().map(|s| s.clone()).unwrap_or_default();
     blocking(move || {
-        let mut out = String::new();
-        out.push_str(&format!("Ephemeter diagnostics - {}\n", logging::timestamp(logging::now_secs())));
-        out.push_str(&format!("UI version: {}\n\n", env!("CARGO_PKG_VERSION")));
-        out.push_str("== Service state ==\n");
-        out.push_str(&serde_json::to_string_pretty(&snap.service).unwrap_or_default());
-        out.push_str("\n\n== Rules ==\n");
-        let rules: Vec<_> = snap.applications.iter().filter_map(|a| a.rule.clone()).collect();
-        out.push_str(&serde_json::to_string_pretty(&rules).unwrap_or_default());
-        out.push_str("\n\n== Last errors seen by UI ==\n");
-        out.push_str(&snap.errors.join("\n"));
-        out.push_str("\n\n== Service log (last 2000 lines) ==\n");
-        match firewall_service::read_service_log(2000) {
-            Ok(s) => out.push_str(&s),
-            Err(e) => {
-                out.push_str(&format!("(service unreachable: {e}; reading file directly)\n"));
-                out.push_str(&logging::tail(&logging::program_data_dir().join("logs").join("service.log"), 2000));
-            }
-        }
-        out.push_str("\n\n== UI log (last 2000 lines) ==\n");
-        out.push_str(&logging::tail(&logging::local_app_dir().join("logs").join("ui.log"), 2000));
-
+        let out = build_diagnostics_bundle(&snap, 2000, true);
         let dir = std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join("Documents")).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
         let stamp = logging::timestamp(logging::now_secs()).replace([':', ' '], "-");
         let file = dir.join(format!("Ephemeter-diagnostics-{stamp}.txt"));

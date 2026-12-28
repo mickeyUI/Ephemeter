@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { api, errText } from "@/lib/api";
+import { copyToClipboard } from "@/lib/clipboard";
 import { useStore } from "@/lib/store";
 import type { Settings as S } from "@/lib/types";
 import { Btn, Card, Modal, PageHeader } from "@/components/ui";
@@ -16,11 +18,39 @@ function Section({ title, desc, children }: { title: string; desc?: string; chil
 
 /** Settings page for service management, polling preferences, recovery, and logs. */
 export function Settings() {
-  const { settings, saveSettings, snapshot, installService, recover, exportLogs } = useStore();
+  const { settings, saveSettings, snapshot, installService, recover, exportLogs, notify } = useStore();
   const [draft, setDraft] = useState<S | null>(null);
   const [confirmRecover, setConfirmRecover] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
+  const [crashLog, setCrashLog] = useState<string | null>(null);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [copied, setCopied] = useState(false);
   useEffect(() => setDraft(settings), [settings]);
+
+  const loadCrashLog = useCallback(async () => {
+    setLoadingLog(true);
+    try {
+      const text = await api.getCrashLog(200);
+      setCrashLog(text);
+    } catch (e) {
+      notify("error", errText(e));
+    } finally {
+      setLoadingLog(false);
+    }
+  }, [notify]);
+
+  const handleCopyLog = async () => {
+    try {
+      const text = crashLog ?? (await api.getCrashLog(200));
+      setCrashLog(text);
+      await copyToClipboard(text);
+      setCopied(true);
+      notify("success", "Crash log copied to clipboard.");
+      setTimeout(() => setCopied(false), 2000);
+    } catch (e) {
+      notify("error", errText(e));
+    }
+  };
 
   const dirty = !!draft && !!settings && JSON.stringify(draft) !== JSON.stringify(settings);
   const svc = snapshot?.service;
@@ -133,20 +163,36 @@ export function Settings() {
         </div>
       </Section>
 
-      <Section title="Diagnostics">
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-sm text-zinc-300">
-            Export diagnostic logs
-            <span className="block text-xs text-zinc-500">Service log, UI log, rules and service state, saved as a text file in your Documents folder.</span>
+      <Section
+        title="Crash log & diagnostics"
+        desc="Copy recent logs and errors to share for debugging. Windows usernames and home folder paths are automatically scrubbed before copying or exporting."
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-2">
+            <Btn variant="primary" size="sm" onClick={handleCopyLog}>
+              {copied ? "Copied!" : "Copy logs"}
+            </Btn>
+            <Btn size="sm" disabled={loadingLog} onClick={loadCrashLog}>
+              {loadingLog ? "Loading…" : crashLog ? "Refresh preview" : "Preview log"}
+            </Btn>
           </div>
           <Btn
+            size="sm"
             onClick={async () => {
               setExported(await exportLogs());
             }}
           >
-            Export…
+            Export to file…
           </Btn>
         </div>
+        {crashLog && (
+          <pre className="max-h-60 overflow-auto rounded-md border border-zinc-800 bg-zinc-950 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+            {crashLog}
+          </pre>
+        )}
+        <p className="text-[11px] text-zinc-500">
+          Direct feedback sending isn’t enabled yet — copy the log above and paste it when reporting an issue.
+        </p>
         {exported && <div className="rounded border border-emerald-800/70 bg-emerald-950/60 p-2 font-mono text-xs break-all text-emerald-300">{exported}</div>}
       </Section>
 

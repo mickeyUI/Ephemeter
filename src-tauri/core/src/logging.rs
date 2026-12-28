@@ -31,11 +31,108 @@ pub fn local_app_dir() -> PathBuf {
     base.join("Ephemeter")
 }
 
+/// Initialize the global file logger sink for the given component.
 pub fn init(component: &'static str, dir: &Path, file_name: &str) -> PathBuf {
     let _ = fs::create_dir_all(dir);
     let path = dir.join(file_name);
     let _ = SINK.set(Mutex::new(Sink { component, path: path.clone() }));
     path
+}
+
+/// Install a process-wide panic hook that writes `[PANIC]` entries (message and
+/// source location) to the initialized log file before calling the default hook.
+pub fn install_panic_hook() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown location".into());
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".into()
+        };
+        log("PANIC", &format!("at {loc}: {msg}"));
+        default(info);
+    }));
+}
+
+/// Replace user home directory prefixes and `C:\Users\<name>` segments with
+/// `<USER_DIR>` so logs can be shared without leaking local usernames.
+pub fn scrub_user_paths(input: &str) -> String {
+    let mut out = input.to_string();
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let trimmed = profile.trim_end_matches(['\\', '/']);
+        if !trimmed.is_empty() {
+            out = replace_case_insensitive(&out, trimmed, "<USER_DIR>");
+            let escaped = trimmed.replace('\\', "\\\\");
+            out = replace_case_insensitive(&out, &escaped, "<USER_DIR>");
+            let slashed = trimmed.replace('\\', "/");
+            out = replace_case_insensitive(&out, &slashed, "<USER_DIR>");
+        }
+    }
+    scrub_users_segments(&out)
+}
+
+/// Replace all case-insensitive occurrences of `needle` with `replacement`.
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    let hay_lower = haystack.to_ascii_lowercase();
+    let needle_lower = needle.to_ascii_lowercase();
+    if needle_lower.is_empty() {
+        return haystack.to_string();
+    }
+    let mut result = String::with_capacity(haystack.len());
+    let mut start = 0;
+    while let Some(rel) = hay_lower[start..].find(&needle_lower) {
+        let idx = start + rel;
+        result.push_str(&haystack[start..idx]);
+        result.push_str(replacement);
+        start = idx + needle_lower.len();
+    }
+    result.push_str(&haystack[start..]);
+    result
+}
+
+/// Redact generic `X:\Users\<name>` segments (including JSON-escaped `\\`) into `X:\Users\<USER>`.
+fn scrub_users_segments(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let lower = input.to_ascii_lowercase();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let rem = &lower[i..];
+        let matched = if rem.starts_with("\\users\\\\") || rem.starts_with("\\users\\") {
+            let prefix_len = if rem.starts_with("\\users\\\\") { 8 } else { 7 };
+            Some(prefix_len)
+        } else if rem.starts_with("/users/") {
+            Some(7)
+        } else {
+            None
+        };
+        if let Some(plen) = matched {
+            let user_start = i + plen;
+            let rest = &input[user_start..];
+            let user_end_rel = rest
+                .find(|c: char| matches!(c, '\\' | '/' | '"' | '\'' | ' ' | '\t' | '\r' | '\n' | ':' | ')'))
+                .unwrap_or(rest.len());
+            if user_end_rel > 0 {
+                let user = &rest[..user_end_rel];
+                if !user.eq_ignore_ascii_case("public") && !user.eq_ignore_ascii_case("default") {
+                    out.push_str(&input[i..user_start]);
+                    out.push_str("<USER>");
+                    i = user_start + user_end_rel;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 pub fn log(level: &str, msg: &str) {
@@ -104,5 +201,19 @@ mod tests {
         assert_eq!(timestamp(0), "1970-01-01 00:00:00Z");
         assert_eq!(timestamp(1_700_000_000), "2023-11-14 22:13:20Z");
         assert_eq!(timestamp(951_782_400), "2000-02-29 00:00:00Z");
+    }
+
+    #[test]
+    fn scrubs_user_home_paths() {
+        let sample = r"opened C:\Users\Alice\AppData\Local\Ephemeter\logs\ui.log and C:\Users\Public\shared.txt";
+        let scrubbed = scrub_users_segments(sample);
+        assert!(scrubbed.contains(r"C:\Users\<USER>\AppData\Local\Ephemeter\logs\ui.log"));
+        assert!(!scrubbed.contains("Alice"));
+        assert!(scrubbed.contains(r"C:\Users\Public\shared.txt"));
+
+        let json_sample = r#"{"path":"C:\\Users\\Bob\\Documents\\a.txt"}"#;
+        let json_scrubbed = scrub_users_segments(json_sample);
+        assert!(!json_scrubbed.contains("Bob"));
+        assert!(json_scrubbed.contains("<USER>"));
     }
 }

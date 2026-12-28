@@ -48,9 +48,12 @@ USAGE (run from an elevated prompt):
         (dir.join("ephemeter.db"), dir.join("logs").join("service.log"))
     }
 
+    /// Initialize the service file logger and install the panic hook.
     fn init_logging() -> std::path::PathBuf {
         let dir = logging::program_data_dir().join("logs");
-        logging::init("service", &dir, "service.log")
+        let path = logging::init("service", &dir, "service.log");
+        logging::install_panic_hook();
+        path
     }
 
     pub fn main() {

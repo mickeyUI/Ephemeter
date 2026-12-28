@@ -8,6 +8,7 @@ import { DataManagement } from "@/pages/DataManagement";
 import { Policies } from "@/pages/Policies";
 import { Settings } from "@/pages/Settings";
 import { Badge, Btn } from "@/components/ui";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { cn } from "@/utils/cn";
 
 type Page = "dashboard" | "apps" | "activity" | "data" | "policies" | "settings";
@@ -201,8 +202,10 @@ npm run tauri dev`}</pre>
 export default function App() {
   if (!isDesktop()) return <NotDesktop />;
   return (
-    <StoreProvider>
-      <Shell />
-    </StoreProvider>
+    <ErrorBoundary>
+      <StoreProvider>
+        <Shell />
+      </StoreProvider>
+    </ErrorBoundary>
   );
 }

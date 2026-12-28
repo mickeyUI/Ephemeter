@@ -33,6 +33,7 @@ export const api = {
   confirmRule: (appId: string) => invoke<void>("confirm_rule", { appId }),
   installService: () => invoke<string>("install_service"),
   recoverNow: () => invoke<string>("recover_now"),
+  getCrashLog: (maxLines = 200) => invoke<string>("get_crash_log", { maxLines }),
   exportLogs: () => invoke<string>("export_logs"),
   getTrafficSummary: (days = 7) => invoke<TrafficSummary>("get_traffic_summary", { days }),
   getBudgetOverview: () => invoke<BudgetOverview>("get_budget_overview"),

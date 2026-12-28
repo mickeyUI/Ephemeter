@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 fn main() {
     let log = logging::init("ui", &logging::local_app_dir().join("logs"), "ui.log");
+    logging::install_panic_hook();
     nc_info!("Ephemeter UI starting (log: {})", log.display());
 
     tauri::Builder::default()
@@ -28,6 +29,7 @@ fn main() {
             commands::firewall::confirm_rule,
             commands::firewall::install_service,
             commands::firewall::recover_now,
+            commands::firewall::get_crash_log,
             commands::firewall::export_logs,
             commands::traffic::get_traffic_summary,
             commands::budget::get_budget_overview,
